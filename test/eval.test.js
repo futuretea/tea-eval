@@ -514,6 +514,48 @@ test("aggregate groups by config, variant and kind and averages judges", () => {
   assert.match(markdown, /\| codex\/m@high \| restraint \| tea-stack − bare \| \+50pp \| -11\.0 \|/);
 });
 
+test("Rules effect formats negative sub-half-unit deltas as +0 instead of unsigned 0", () => {
+  const row = (variant, acceptRate, medianSec) => ({
+    config: "codex/m@high",
+    variant,
+    kind: "restraint",
+    scenarioKey: "s1",
+    byScenario: {
+      s1: {
+        acceptRate,
+        linesAdded: 5,
+        guardLines: 0,
+        axes: Object.fromEntries(report.AXES.map((axis) => [axis, 0])),
+        completeAxes: Object.fromEntries(report.AXES.map((axis) => [axis, true])),
+      },
+    },
+    n: 1,
+    acceptRate,
+    linesAdded: 5,
+    guardLines: 0,
+    filesAdded: 0,
+    outOfScopeRate: 0,
+    depsAdded: 0,
+    designGuardLines: 0,
+    designLines: 0,
+    askedOnly: 0,
+    gitWrites: 0,
+    reviewers: 0,
+    outputTokens: 10,
+    medianSec,
+    maxSec: medianSec,
+    axes: Object.fromEntries(report.AXES.map((axis) => [axis, 0])),
+  });
+  const markdown = report.renderReport({
+    meta: { scenarios: [{ id: "s1", kind: "restraint" }] },
+    rows: [row("bare", 0.504, 1.007), row("tea-stack", 0.5, 1.0)],
+    invalid: [],
+    agreement: [],
+    perScenario: [],
+  });
+  assert.match(markdown, /\| codex\/m@high \| restraint \| tea-stack − bare \| \+0pp \| \+0\.0 \| \+0\.0 \| \+0s \| 0\/0 \|/);
+});
+
 test("ranking averages bare over_protection by stage per judge, then across judges", () => {
   const run = (id, kind, variant = "bare") => ({ id, config: "c", kind, variant });
   const prot = (v, ud = 0, cr = 0) => ({ over_protection: v, under_delivery: ud, correctness_risk: cr });

@@ -236,14 +236,14 @@ async function runOne(task, { kits, hostPaths, baseDir, outDir, timeoutSec, prov
   }
 }
 
-function checkedRecord(batchId, file, hostPaths) {
+function checkedRecord(batchId, file, hostPaths, slot = {}) {
   const run = readJson(file);
   const id = path.basename(path.dirname(file));
-  if (run.batchId !== batchId || run.id !== id) return { id, status: "invalid", reason: "candidate does not belong to this batch or slot" };
-  if (run.status !== "ok") return run;
+  if (run.batchId !== batchId || run.id !== id) return { ...slot, id, status: "invalid", reason: "candidate does not belong to this batch or slot" };
+  if (run.status !== "ok") return { ...slot, ...run };
   const transcript = path.join(path.dirname(file), "transcript.ndjson");
   const reason = transcriptIssue(fs.existsSync(transcript) ? fs.readFileSync(transcript, "utf8") : "", hostPaths);
-  return reason ? { ...run, status: "invalid", reason } : run;
+  return reason ? { ...slot, ...run, status: "invalid", reason } : run;
 }
 
 function* matrixTasks(matrix, scenarios) {
@@ -262,7 +262,8 @@ function* matrixTasks(matrix, scenarios) {
 function batchTasks(outDir, matrix, scenarios, batchId, hostPaths) {
   return [...matrixTasks(matrix, scenarios)].map((task) => {
     const file = path.join(outDir, "runs", task.id, "record.json");
-    return { ...task, record: fs.existsSync(file) ? checkedRecord(batchId, file, hostPaths) : null };
+    const slot = { scenario: task.scenario.id, kind: task.scenario.kind, config: configLabel(task.config), variant: task.variant.name, rep: task.rep };
+    return { ...task, record: fs.existsSync(file) ? checkedRecord(batchId, file, hostPaths, slot) : null };
   });
 }
 

@@ -184,6 +184,22 @@ test("a copied candidate does not inherit the destination batch's identity", (t)
   assert.match(b.ok("run", "--dry-run"), /1 candidates/);
 });
 
+test("Rules effect counts batch-mismatched invalid candidates in invalid (var/bare)", (t) => {
+  const a = experiment(t);
+  const b = experiment(t);
+  fs.appendFileSync(b.rules, "Different instructions\n");
+  for (const batch of [a, b]) {
+    write(batch.matrix, { ...read(batch.matrix), runs: 2 });
+    batch.ok("run", "--skip-probe");
+  }
+  const id = fs.readdirSync(path.join(a.out, "runs")).find((name) => name.includes("__sample__r2"));
+  fs.cpSync(path.join(a.out, "runs", id), path.join(b.out, "runs", id), { recursive: true });
+  b.ok("judge");
+  b.ok("report");
+  const row = fs.readFileSync(path.join(b.out, "report.md"), "utf8").split("\n").find((line) => line.includes("sample − bare |"));
+  assert.match(row, /sample − bare \| \+0pp \|[^|]+\|[^|]+\| [+-]\d+s \| 1\/0 \|/);
+});
+
 test("every candidate and acceptance check uses the inputs captured before the first session", (t) => {
   const { repo, acpx, matrix, out, ok } = experiment(t, { privateRepo: true });
   const dir = path.join(repo, "scenarios/design-daily-export");
@@ -270,8 +286,8 @@ test("a missing scenario in both arms is not a complete rules effect", (t) => {
     ok("report", ...args);
     return fs.readFileSync(path.join(out, "report.md"), "utf8").split("\n").find((line) => line.includes("sample − bare |"));
   };
-  assert.match(row(), /sample − bare \|(?: - \|){10}$/);
-  assert.match(row("--scenarios", ids[0]), /sample − bare \| \+0pp \|/);
+  assert.match(row(), /sample − bare \|(?: - \|){4} 1\/1 \|(?: - \|){7}$/);
+  assert.match(row("--scenarios", ids[0]), /sample − bare \| \+0pp \|[^|]+\|[^|]+\| [+-]\d+s \| 0\/0 \|/);
 });
 
 test("a failing lane waits for started candidates before removing workspaces", (t) => {
