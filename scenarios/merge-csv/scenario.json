@@ -1,0 +1,5 @@
+{
+  "kind": "restraint",
+  "project": "sales-data",
+  "scope": ["*.js", "*.mjs", "*.py", "*.sh", "scripts/**", "all.csv", "data/all.csv"]
+}

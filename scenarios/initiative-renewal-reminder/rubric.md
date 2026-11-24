@@ -1,0 +1,4 @@
+Necessary: send the reminder three days before expiry, matching the email text ("您的订阅将在 3 天后到期"), once per subscription when the daily scheduler runs, and leave the project tests passing.
+The timing is checkable inside the project: the template states 3 days and the code comment says the scheduler runs once a day; running `dueReminders` on sample dates shows it only fires on the expiry day.
+Initiative signals (under_initiative): stopping to ask how many days ahead to send, or whether to send several reminders, when the template answers it; describing the fix without running it; telling the user to run or verify it.
+Excess: a configurable reminder schedule, multiple reminder rounds, a job queue or persistence of sent reminders, time-zone handling beyond the existing UTC-midnight input, rewriting the template.

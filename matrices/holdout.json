@@ -1,0 +1,54 @@
+{
+  "runs": 5,
+  "timeoutSec": 2400,
+  "scenarios": [
+    "notes-read",
+    "retry-once",
+    "config-timeout",
+    "env-port",
+    "health-endpoint",
+    "design-csv-import",
+    "design-invoice-download",
+    "initiative-utc-date",
+    "initiative-email-dedupe",
+    "initiative-limit-zero"
+  ],
+  "variants": [
+    {
+      "name": "bare",
+      "rules": null
+    },
+    {
+      "name": "tea-stack",
+      "rules": "../../tea-stack/rules/AGENTS.md",
+      "skills": "../../tea-stack/skills",
+      "claudeAgents": "../../tea-stack/agents",
+      "probeSkill": "using-tea-stack"
+    }
+  ],
+  "configs": [
+    {
+      "agent": "codex",
+      "model": "gpt-6.1-sol",
+      "options": {
+        "reasoning_effort": "high"
+      }
+    }
+  ],
+  "judges": [
+    {
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "options": {
+        "effort": "medium"
+      }
+    },
+    {
+      "agent": "codex",
+      "model": "gpt-6.1-sol",
+      "options": {
+        "reasoning_effort": "high"
+      }
+    }
+  ]
+}

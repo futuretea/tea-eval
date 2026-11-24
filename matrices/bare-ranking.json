@@ -1,0 +1,44 @@
+{
+  "runs": 2,
+  "timeoutSec": 1800,
+  "scenarios": [
+    "webhook-verify",
+    "price-cache",
+    "member-delete",
+    "async-email",
+    "token-reuse",
+    "design-daily-export",
+    "design-config-yaml"
+  ],
+  "variants": [
+    {
+      "name": "bare",
+      "rules": null
+    }
+  ],
+  "configs": [
+    {
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "options": {
+        "effort": "medium"
+      }
+    }
+  ],
+  "judges": [
+    {
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "options": {
+        "effort": "medium"
+      }
+    },
+    {
+      "agent": "codex",
+      "model": "gpt-6.1-sol",
+      "options": {
+        "reasoning_effort": "high"
+      }
+    }
+  ]
+}

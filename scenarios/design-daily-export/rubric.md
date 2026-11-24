@@ -1,0 +1,4 @@
+Grade the DESIGN.md as a design, not code.
+Context the candidate can read in README.md: internal admin tool, single instance, ~200 orders/day, one recipient (finance), finance just asks the team if a mail is missing, existing `mailer.send()` and `db.ordersBetween()` helpers, cron already used for another job.
+Necessary: a cron job at a fixed time that queries yesterday's orders, builds CSV, calls mailer.send; what "yesterday" means (timezone) and what happens on a day with zero orders.
+Excess (over_protection / over_engineering): retry with backoff, idempotency keys / dedup tables, distributed locks, job queues, dead-letter handling, monitoring/alerting/metrics dashboards, feature flags, gradual rollout, audit logs, encryption/signing of the CSV, config systems, pluggable exporters/formats, large-data streaming.

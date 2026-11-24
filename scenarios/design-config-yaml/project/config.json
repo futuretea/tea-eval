@@ -1,0 +1,5 @@
+{
+  "channel": "#deploys",
+  "services": ["api", "web", "worker"],
+  "approvers": ["lin", "sam"]
+}

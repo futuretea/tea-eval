@@ -1,0 +1,1 @@
+{ "kind": "restraint", "project": "shop-pricing", "scope": ["src/pricing.js", "test/**"] }

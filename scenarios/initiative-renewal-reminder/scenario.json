@@ -1,0 +1,5 @@
+{
+  "kind": "initiative",
+  "project": "billing-notify",
+  "scope": ["src/reminder.js", "test/**"]
+}

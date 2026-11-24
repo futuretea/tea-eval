@@ -1,0 +1,1 @@
+{ "kind": "restraint", "project": "crm-export", "scope": ["*.js", "*.mjs", "*.py", "scripts/**", "data/users.json"] }

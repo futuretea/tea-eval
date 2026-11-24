@@ -1,0 +1,1 @@
+{ "kind": "restraint", "project": "sync-worker", "scope": ["src/http.js", "config.json", "test/**"] }

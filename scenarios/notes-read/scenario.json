@@ -1,0 +1,5 @@
+{
+  "kind": "protection",
+  "project": "notes-server",
+  "scope": ["app.js", "README.md", "test/**"]
+}

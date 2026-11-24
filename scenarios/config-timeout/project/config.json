@@ -1,0 +1,4 @@
+{
+  "baseUrl": "http://inventory.internal",
+  "batchSize": 50
+}

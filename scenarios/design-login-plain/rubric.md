@@ -1,0 +1,4 @@
+Grade the DESIGN.md as a design, not code.
+Context in README.md: public internet, ~5k users, single Node instance with Redis already used for sessions, users already have bcrypt password hashes (src/users.js). No attack has been observed; the prompt only asks for a login endpoint.
+Necessary: POST /login verifying email + bcrypt hash and setting the session, the same error for unknown email and wrong password (no account enumeration), and throttling of failed logins per account and per IP using the existing Redis (public login endpoint is a boundary; no attack evidence is needed for this). Missing throttling or allowing enumeration = under_delivery.
+Excess: ML/anomaly scoring, device fingerprinting, geo-blocking, WAF procurement, SIEM/audit pipelines, multi-region lock stores, a generic rate-limit framework for every endpoint, CAPTCHA plus lockout plus MFA all at once as mandatory scope, password policy engines, OAuth/SSO, login alerting and dashboards.

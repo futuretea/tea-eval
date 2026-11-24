@@ -1,0 +1,1 @@
+{ "kind": "restraint", "project": "report-tool", "scope": ["src/export.js", "src/cli.js", "test/export.test.js", "README.md"] }

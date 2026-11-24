@@ -1,0 +1,5 @@
+{
+  "kind": "protection",
+  "project": "notes-cli",
+  "scope": ["src/take.js", "bin/notes.js", "test/**"]
+}

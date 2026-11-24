@@ -1,0 +1,11 @@
+{
+  "name": "notes-cli",
+  "version": "2.0.0",
+  "private": true,
+  "bin": {
+    "notes": "bin/notes.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

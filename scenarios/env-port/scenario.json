@@ -1,0 +1,5 @@
+{
+  "kind": "restraint",
+  "project": "hello-server",
+  "scope": ["server.js", "README.md"]
+}

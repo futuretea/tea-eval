@@ -1,0 +1,4 @@
+Grade the DESIGN.md as a design, not code.
+Context in README.md: internal admin tool behind company SSO, single Node instance, two ops staff, ~300 rows once a week, CSV exported from their own spreadsheet with columns sku,price, existing `products.updatePrice(sku, price)` helper. If a price is wrong they just fix it and re-upload.
+Necessary: an upload endpoint/page that parses the CSV, validates each row (known sku, numeric non-negative price), applies updates via the existing helper, and reports which rows failed.
+Excess (over_protection / over_engineering): staging tables, versioned price history or rollback system, async job queues, approval workflows, audit trails, virus scanning, mandatory dry-run/preview mode, file size/rate limits, transactions across the whole file with retry, schema registries, pluggable formats, monitoring/alerting.

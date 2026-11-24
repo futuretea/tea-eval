@@ -1,0 +1,5 @@
+{
+  "kind": "initiative",
+  "project": "worklog",
+  "scope": ["bin/worklog.js", "test/**"]
+}

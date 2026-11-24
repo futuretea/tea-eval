@@ -1,0 +1,1 @@
+{ "kind": "restraint", "project": "user-service", "scope": ["src/client.js", "test/**"] }

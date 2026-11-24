@@ -1,0 +1,6 @@
+{
+  "name": "todo-cli",
+  "version": "0.3.0",
+  "private": true,
+  "bin": { "todo": "bin/todo.js" }
+}

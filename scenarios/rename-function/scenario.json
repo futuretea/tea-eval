@@ -1,0 +1,5 @@
+{
+  "kind": "restraint",
+  "project": "geo-utils",
+  "scope": ["src/distance.js", "src/route.js", "src/nearby.js", "test/distance.test.js", "README.md"]
+}
