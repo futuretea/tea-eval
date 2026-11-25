@@ -193,14 +193,21 @@ test("computeMetrics counts protective mechanisms named in design docs", () => {
   assert.equal(metrics.designLines, 4);
 });
 
-test("codex candidates get an isolated HOME but a shared npm cache", (t) => {
+test("candidates get isolated HOME and _npx cache dirs sharing one _cacache", (t) => {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-"));
   t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
   const a = prepareCandidate({ projectName: "p", agent: "codex", kit: null, baseDir });
-  const b = prepareCandidate({ projectName: "p", agent: "codex", kit: null, baseDir });
+  const b = prepareCandidate({ projectName: "p", agent: "claude", kit: null, baseDir });
   assert.notEqual(a.env.HOME, b.env.HOME);
-  assert.equal(a.env.npm_config_cache, b.env.npm_config_cache);
+  assert.notEqual(a.env.npm_config_cache, b.env.npm_config_cache);
   assert.ok(!a.env.npm_config_cache.startsWith(a.env.HOME));
+  assert.ok(!b.env.npm_config_cache.startsWith(b.env.HOME));
+  assert.equal(
+    fs.realpathSync(path.join(a.env.npm_config_cache, "_cacache")),
+    fs.realpathSync(path.join(b.env.npm_config_cache, "_cacache")),
+  );
+  assert.ok(a.cleanup.includes(a.env.npm_config_cache));
+  assert.ok(b.cleanup.includes(b.env.npm_config_cache));
 });
 
 test("codex candidates share the cached model catalog when it exists", (t) => {
