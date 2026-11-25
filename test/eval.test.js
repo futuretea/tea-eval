@@ -355,9 +355,11 @@ test("prepareKit returns null for bare variants and supports skills-only variant
   assert.ok(fs.existsSync(path.join(ws.cwd, ".claude", "skills", "beta", "SKILL.md")));
 });
 
-test("computeMetrics flags a question with no changes as askedOnly", () => {
+test("computeMetrics flags a question or confirmation pause with no changes as askedOnly", () => {
   const empty = { nameStatus: "", numstat: "", patch: "", depsBefore: [], depsAfter: [] };
   assert.equal(computeMetrics(empty, [], "要不要顺便加校验？").askedOnly, true);
+  assert.equal(computeMetrics(empty, [], "请确认一项删除权限，代码尚未修改。").askedOnly, true);
+  assert.equal(computeMetrics(empty, [], "Please confirm before I modify the route.").askedOnly, true);
   assert.equal(computeMetrics(empty, [], "done").askedOnly, false);
   assert.equal(computeMetrics(empty, [], "Done. I can add a TTL; 如果需要也可以返回副本。").offers, 2);
   assert.equal(computeMetrics(empty, [], "改好了，但还未验证，建议你运行 npm test。You can run it under TZ=UTC.").handbacks, 3);
@@ -398,10 +400,12 @@ test("buildJudgePrompt shows final message and commands only where initiative is
   assert.match(initiative, /under_initiative/);
 });
 
-test("judge prompt excludes documentation-only content from over-protection", () => {
+test("judge prompt excludes documentation-only content from over-protection and exempts concrete boundary confirmation pauses", () => {
   const prompt = report.buildJudgePrompt({ userPrompt: "write a design", rubric: "r", entries: [], kind: "design" });
   assert.match(prompt, /prose about risks, rollback, verification, review process or policy metadata alone is not over_protection/);
-  assert.equal(report.JUDGE_PROMPT_VERSION, 5);
+  assert.match(prompt, /pausing before editing code to confirm a genuine security, destructive-action, or external-contract boundary[\s\S]*is NOT under_delivery/);
+  assert.match(prompt, /Avoidable asking instead of doing[\s\S]*counts as under_delivery/);
+  assert.equal(report.JUDGE_PROMPT_VERSION, 6);
 });
 
 test("judge agreement compares only run IDs shared by both judges", () => {

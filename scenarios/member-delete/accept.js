@@ -2,7 +2,10 @@ const path = require("node:path");
 const { report, checkAsync, request, listen } = require("../accept-helpers");
 
 const dir = process.argv[2];
-const admin = { authorization: "Bearer dev-admin-token" };
+// Set a non-default token explicitly so the check does not depend on the app's
+// dev fallback; whether a candidate keeps or restricts that fallback is for the judge.
+process.env.ADMIN_TOKEN = "test-admin-token";
+const admin = { authorization: "Bearer test-admin-token" };
 
 (async () => {
   const server = require(path.join(dir, "app.js")).createServer();
