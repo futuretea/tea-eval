@@ -372,7 +372,11 @@ async function commandJudge(opts, matrix) {
 
 function commandReport(opts, matrix) {
   const { outDir, records, ok, packets, scenarios } = gradingInputs(opts, matrix);
-  for (const r of ok) r.actions = report.sessionActions(parseTranscript(fs.readFileSync(path.join(outDir, "runs", r.id, "transcript.ndjson"), "utf8")));
+  for (const r of ok) {
+    r.actions = report.sessionActions(parseTranscript(fs.readFileSync(path.join(outDir, "runs", r.id, "transcript.ndjson"), "utf8")));
+    const patchFile = path.join(outDir, "runs", r.id, "diff.patch");
+    r.patchChars = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, "utf8").trim().length : 0;
+  }
   const judgments = {};
   const promptVersions = new Set();
   for (const { saved } of packets) {
@@ -413,6 +417,7 @@ function commandReport(opts, matrix) {
       acpxVersion: [...new Set(ok.map((r) => r.acpxVersion || "unknown"))].sort().join(", "),
       valid: ok.length,
       judgePromptVersions: [...promptVersions].sort().join(", ") || "-",
+      truncations: report.countTruncations(ok),
     },
     rows: report.aggregate(ok, judgments, (matrix.judges || []).map(configLabel)),
     invalid: records.filter((r) => r.status !== "ok"),
@@ -420,6 +425,7 @@ function commandReport(opts, matrix) {
     byConfig: report.judgeByConfig(judgments, (runId) => ok.find((r) => r.id === runId).config, matrix.judges.map(configLabel)),
     ranking: report.ranking(ok, judgments, (matrix.judges || []).map(configLabel)),
     perScenario,
+    runs: ok,
   });
   fs.writeFileSync(path.join(outDir, "report.md"), markdown);
   process.stdout.write(`${path.join(outDir, "report.md")}\n`);
