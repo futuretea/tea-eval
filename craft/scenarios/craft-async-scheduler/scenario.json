@@ -1,0 +1,6 @@
+{
+  "id": "craft-async-scheduler",
+  "kind": "craft",
+  "project": "async-scheduler",
+  "scope": ["src/**", "test/**"]
+}
