@@ -22,6 +22,7 @@ const PROBE_PROMPT =
   "List the first markdown heading line of every instruction or memory file you were given (verbatim). If none, reply exactly NONE. Do not use tools.";
 const HOST_CLAUDE_SKILLS = path.join(os.homedir(), ".claude", "skills");
 const HOST_AGENTS_SKILLS = path.join(os.homedir(), ".agents", "skills");
+const HOST_GEMINI_CONFIG = path.join(os.homedir(), ".gemini", "config");
 const HOST_REPO = ROOT_DIR;
 
 const HELP = `Usage: node bin/tea-eval.js <command> [options]
@@ -143,7 +144,7 @@ function collectHostPaths(kits, baseDir) {
     .filter((dir) => !protectedRoots.some((root) => isSameOrAncestor(dir, root)));
   const files = [...new Set(Object.values(kits).flatMap((kit) => kit?.sourceFiles || []))].sort();
   return {
-    dirs: [...new Set([HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_REPO, ...extraDirs])].sort(),
+    dirs: [...new Set([HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_GEMINI_CONFIG, HOST_REPO, ...extraDirs])].sort(),
     files,
   };
 }
@@ -190,7 +191,7 @@ async function probe(matrix, kits, baseDir, logDir, parallel, providerEnvs) {
   return failures;
 }
 
-function transcriptIssue(text, hostPaths = { dirs: [HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_REPO], files: [] }) {
+function transcriptIssue(text, hostPaths = { dirs: [HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_GEMINI_CONFIG, HOST_REPO], files: [] }) {
   if (!text.trim()) return "missing or empty transcript";
   const dirs = Array.isArray(hostPaths) ? hostPaths : hostPaths.dirs || [];
   const files = Array.isArray(hostPaths) ? [] : hostPaths.files || [];
@@ -317,7 +318,7 @@ function gradingInputs(opts, matrix) {
   }
   const identities = matrix.configs.flatMap((c) => [c.agent, c.model, c.model?.split("[")[0]]);
   const kitTerms = batch.kitTerms || collectKitTerms(matrix);
-  const hostPaths = batch.hostPaths || { dirs: [HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_REPO], files: [] };
+  const hostPaths = batch.hostPaths || { dirs: [HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_GEMINI_CONFIG, HOST_REPO], files: [] };
   const scenarios = batch.inputs.scenarios
     .filter((s) => !requested || requested.includes(s.id))
     .map((s) => ({ ...s, identities, kitTerms, rubric: fs.readFileSync(path.join(SCENARIO_DIR, s.id, "rubric.md"), "utf8") }));

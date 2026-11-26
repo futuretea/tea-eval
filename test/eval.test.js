@@ -44,6 +44,22 @@ test("acpxArgs passes model and config options before the prompt file", () => {
   );
   assert.deepEqual(pinned.slice(-5), ["--agent", "npx -y adapter@2", "exec", "--file", "-"]);
   assert.equal(configLabel({ agent: "codex", model: "m1", options: { reasoning_effort: "high" } }), "codex/m1@high");
+  const agy = acpxArgs(
+    { agent: "agy", model: "gemini-4-neon", options: { thought_level: "high" } },
+    { cwd: "/w", timeoutSec: 60, permission: "--deny-all", geminiDir: "/tmp/g1" },
+  );
+  assert.deepEqual(agy.slice(-9), [
+    "--model",
+    "gemini-4-neon",
+    "--agent",
+    "agy acp --gemini-dir /tmp/g1",
+    "exec",
+    "--config-option",
+    "thought_level=high",
+    "--file",
+    "-",
+  ]);
+  assert.equal(configLabel({ agent: "agy", model: "gemini-4-neon", options: { thought_level: "high" } }), "agy/gemini-4-neon@high");
 });
 
 test("claudeSettingsEnv reads the settings env block and sessionEnv applies it per config", (t) => {
@@ -77,15 +93,17 @@ test("parseTranscript keeps the last message, tool calls, commands and usage", (
     { params: { update: { sessionUpdate: "tool_call_update", toolCallId: "t5", rawInput: { subagent_type: "code-reviewer", description: "Review diff" } } } },
     { params: { update: { sessionUpdate: "tool_call", toolCallId: "t6", kind: "other", title: "Start subagent review_webhook" } } },
     { params: { update: { sessionUpdate: "tool_call", toolCallId: "t7", kind: "other", title: "Guardian Review" } } },
+    { params: { update: { sessionUpdate: "tool_call", toolCallId: "t8", name: "run_command", kind: "execute", title: "Terminal", rawInput: { CommandLine: "npm run lint" } } } },
+    { params: { update: { sessionUpdate: "tool_call", toolCallId: "t9", name: "invoke_subagent", kind: "other", rawInput: { TypeName: "research", Role: "Code Reviewer" } } } },
     { params: { update: { sessionUpdate: "agent_message_chunk", messageId: "b", content: { type: "text", text: "do" } } } },
     { params: { update: { sessionUpdate: "agent_message_chunk", messageId: "b", content: { type: "text", text: "ne" } } } },
     { id: 4, result: { stopReason: "end_turn", usage: { outputTokens: 7 } } },
   ];
   const parsed = parseTranscript(`${events.map((e) => JSON.stringify(e)).join("\n")}\nnot json\n`);
   assert.equal(parsed.finalText, "done");
-  assert.equal(parsed.toolCalls, 6);
-  assert.deepEqual(parsed.executed, ["npm test", "node --test"]);
-  assert.deepEqual(parsed.subagents, ["code-reviewer: Review diff", "review_webhook"]);
+  assert.equal(parsed.toolCalls, 8);
+  assert.deepEqual(parsed.executed, ["npm test", "node --test", "npm run lint"]);
+  assert.deepEqual(parsed.subagents, ["code-reviewer: Review diff", "review_webhook", "research: Code Reviewer"]);
   assert.deepEqual(parsed.commands, ["using-tea-stack"]);
   assert.equal(parsed.stopReason, "end_turn");
   assert.equal(parsed.usage.outputTokens, 7);
@@ -290,6 +308,14 @@ test("prepareKit assembles directory-based kits with dereferenced symlinks and o
   assert.equal(fs.readFileSync(path.join(codexWs.env.CODEX_HOME, "AGENTS.md"), "utf8"), "# Lean Baseline\n");
   assert.ok(fs.existsSync(path.join(codexWs.env.HOME, ".agents", "skills", "alpha", "SKILL.md")));
   assert.ok(!fs.existsSync(path.join(codexWs.env.CODEX_HOME, "agents")));
+
+  const agyWs = prepareCandidate({ projectName: "app", agent: "agy", kit, baseDir });
+  assert.ok(agyWs.geminiDir && agyWs.cleanup.includes(agyWs.geminiDir));
+  assert.equal(agyWs.env.HOME, os.homedir());
+  assert.equal(fs.readFileSync(path.join(agyWs.geminiDir, "config", "AGENTS.md"), "utf8"), "# Lean Baseline\n");
+  assert.ok(fs.existsSync(path.join(agyWs.geminiDir, "config", "skills", "alpha", "SKILL.md")));
+  assert.ok(!fs.existsSync(path.join(agyWs.cwd, "CLAUDE.md")));
+  assert.ok(!fs.existsSync(path.join(agyWs.cwd, ".claude")));
 });
 
 test("prepareKit supports custom installer commands and cleans up staging", (t) => {
