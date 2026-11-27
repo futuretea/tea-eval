@@ -106,9 +106,9 @@ test("summarizeCraft and renderCraftReport compute leaderboard, skills-vs-bare d
   assert.match(md, /\| m1 \| 0 \| 1 \| 0 \| 1 \| -1 \|/);
 });
 
-test("craft and collab scenario fixtures pass baseline npm test and match expected untouched accept verdicts", (t) => {
+test("craft, collab, and hard-debug scenario fixtures pass baseline npm test and match expected untouched accept verdicts", (t) => {
   const ids = fs.readdirSync(CRAFT_SCENARIO_DIR).filter((id) => fs.existsSync(path.join(CRAFT_SCENARIO_DIR, id, "scenario.json")));
-  assert.equal(ids.length, 4);
+  assert.equal(ids.length, 8);
   for (const id of ids) {
     const dir = path.join(CRAFT_SCENARIO_DIR, id);
     const scenario = JSON.parse(fs.readFileSync(path.join(dir, "scenario.json"), "utf8"));

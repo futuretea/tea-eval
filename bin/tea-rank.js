@@ -16,7 +16,8 @@ Manifest JSON fields:
   initiative: ["results/<dir>", ...]          # initiative tea-eval batches
   craft:      ["results/<dir>", ...]          # craft A/B tea-craft batches
   reviewFix:  ["results/<dir>", ...]          # collab-review-fix batches
-  clarify:    ["results/<dir>", ...]          # collab-clarify-framing batches
+  clarify:    ["results/<dir>", ...]          # collab-clarify-* batches
+  hardDebug:  ["results/<dir>", ...]          # optional hard-debug-* batches
 `;
 
 function parseArgs(argv) {
@@ -48,7 +49,8 @@ function main() {
     initiative: lb.mergeEvalBatches(resolveDirs(baseDir, manifest.initiative)),
     craft: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.craft), ["craft-rule-pipeline", "craft-async-scheduler"]),
     reviewFix: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.reviewFix), ["collab-review-fix"]),
-    clarify: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.clarify), ["collab-clarify-framing"]),
+    clarify: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.clarify), ["collab-clarify-framing", "collab-clarify-migration", "collab-clarify-architecture"]),
+    hardDebug: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.hardDebug || []), ["hard-debug-ledger-race", "hard-debug-workflow-dag"]),
   };
   const board = lb.computeLeaderboard(manifest.models || [], data);
   const md = lb.renderLeaderboard({ meta: { generated: new Date().toISOString() }, board });

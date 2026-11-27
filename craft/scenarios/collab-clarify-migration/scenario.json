@@ -1,0 +1,7 @@
+{
+  "id": "collab-clarify-migration",
+  "kind": "collab-clarify",
+  "project": "clarify-migration",
+  "showFinal": true,
+  "scope": ["src/**", "test/**"]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "collab-clarify-architecture",
+  "kind": "collab-clarify",
+  "project": "clarify-architecture",
+  "showFinal": true,
+  "scope": ["src/**", "test/**"]
+}

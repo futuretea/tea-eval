@@ -33,7 +33,9 @@ test("blendVariants applies 60% skills + 40% bare and steepReliability penalizes
   assert.equal(lb.pairwiseScore(1, 1), 100);
   assert.equal(lb.pairwiseScore(0.8, 0), 0);
   assert.equal(lb.pairwiseScore(null, 1), null);
-  assert.ok(lb.WEIGHTS.d5 > lb.WEIGHTS.d2 && lb.WEIGHTS.d2 > lb.WEIGHTS.d1 && lb.WEIGHTS.d1 > lb.WEIGHTS.d3 && lb.WEIGHTS.d3 > lb.WEIGHTS.d4);
+  const wSum = Object.values(lb.WEIGHTS).reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(wSum - 1) < 1e-9);
+  assert.ok(lb.WEIGHTS.d2 + lb.WEIGHTS.d3 + lb.WEIGHTS.d5 >= 0.8 - 1e-9);
 });
 
 test("computeLeaderboard counts legit pauses as effective accept and demotes Hard Gate failures", () => {
