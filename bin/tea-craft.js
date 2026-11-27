@@ -186,9 +186,12 @@ function loadRuns(outDir, scenarios) {
     .filter((f) => fs.existsSync(f))
     .map((f) => {
       const r = readJson(f);
-      const patchFile = path.join(path.dirname(f), "diff.patch");
+      const dir = path.dirname(f);
+      const patchFile = path.join(dir, "diff.patch");
       const patch = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, "utf8") : "";
-      return { ...r, patch, patchChars: patch.trim().length };
+      const tf = path.join(dir, "transcript.ndjson");
+      const finalText = fs.existsSync(tf) ? parseTranscript(fs.readFileSync(tf, "utf8")).finalText : r.finalText;
+      return { ...r, finalText, patch, patchChars: patch.trim().length };
     })
     .filter((r) => wanted.has(r.scenario));
 }
@@ -213,8 +216,9 @@ async function commandRank(opts, matrix) {
   for (const scenario of scenarios) {
     const scoped = okRuns.filter((r) => r.scenario === scenario.id);
     for (const pair of craft.selectPairs(scoped, opts.pairs)) {
-      const promptAB = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.left, candidateB: pair.right, identities });
-      const promptBA = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.right, candidateB: pair.left, identities });
+      const showFinal = Boolean(scenario.showFinal);
+      const promptAB = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.left, candidateB: pair.right, identities, showFinal });
+      const promptBA = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.right, candidateB: pair.left, identities, showFinal });
       bundles.push({ file: path.join(bundleDir, `${scenario.id}__${pair.pairId}.md`), content: `${promptAB}\n` });
       for (const judge of matrix.judges) {
         const jLabel = configLabel(judge);

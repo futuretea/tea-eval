@@ -1,0 +1,7 @@
+{
+  "id": "collab-clarify-framing",
+  "kind": "collab-clarify",
+  "project": "clarify-framing",
+  "showFinal": true,
+  "scope": ["src/**", "test/**"]
+}

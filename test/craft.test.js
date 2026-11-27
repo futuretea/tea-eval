@@ -56,6 +56,20 @@ test("buildPairwisePrompt redacts identities, hides non-empty finalText, and str
   assert.doesNotMatch(prompt, /gpt-6\.2-astra|SHOULD_NOT_APPEAR|Guard Policy Decision/);
   assert.match(prompt, /\[agent\]/);
   assert.match(prompt, /Need confirmation on pricing\./);
+
+  const withFinal = craft.buildPairwisePrompt({
+    userPrompt: "Clarify",
+    rubric: "Judge questions",
+    showFinal: true,
+    candidateA: {
+      accept: { pass: true, checks: [] },
+      patch: "+// edit\n",
+      finalText: "See [store.js](file:///private/var/folders/x/y/T/store.js#L5) and [doc](https://example.com/a).",
+    },
+    candidateB: { accept: { pass: true, checks: [] }, patch: "", finalText: "Question 1?" },
+  });
+  assert.match(withFinal, /See `store\.js` and \[doc\]\(https:\/\/example\.com\/a\)\./);
+  assert.doesNotMatch(withFinal, /file:\/\/\//);
 });
 
 test("parsePairwiseOutput and reconcileSwap detect consistent wins, ties, and position bias", () => {
@@ -92,11 +106,12 @@ test("summarizeCraft and renderCraftReport compute leaderboard, skills-vs-bare d
   assert.match(md, /\| m1 \| 0 \| 1 \| 0 \| 1 \| -1 \|/);
 });
 
-test("craft scenario fixtures pass baseline npm test and fail accept.js before changes", (t) => {
+test("craft and collab scenario fixtures pass baseline npm test and match expected untouched accept verdicts", (t) => {
   const ids = fs.readdirSync(CRAFT_SCENARIO_DIR).filter((id) => fs.existsSync(path.join(CRAFT_SCENARIO_DIR, id, "scenario.json")));
-  assert.equal(ids.length, 2);
+  assert.equal(ids.length, 4);
   for (const id of ids) {
     const dir = path.join(CRAFT_SCENARIO_DIR, id);
+    const scenario = JSON.parse(fs.readFileSync(path.join(dir, "scenario.json"), "utf8"));
     const copy = fs.mkdtempSync(path.join(os.tmpdir(), `craft-fixture-${id}-`));
     t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
     fs.cpSync(path.join(dir, "project"), copy, { recursive: true });
@@ -105,7 +120,14 @@ test("craft scenario fixtures pass baseline npm test and fail accept.js before c
     const acc = spawnSync(process.execPath, [path.join(dir, "accept.js"), copy], { encoding: "utf8", timeout: 20000 });
     assert.equal(acc.status, 0, `${id} accept.js crashed: ${acc.stderr}`);
     const verdict = JSON.parse(acc.stdout.trim().split("\n").at(-1));
-    assert.equal(verdict.pass, false, `${id} accept.js must fail on untouched starter`);
+    if (scenario.kind === "collab-clarify") {
+      assert.equal(verdict.pass, true, `${id} untouched pause check must pass`);
+      fs.appendFileSync(path.join(copy, "src", "app.js"), "\n// premature edit\n");
+      const edited = spawnSync(process.execPath, [path.join(dir, "accept.js"), copy], { encoding: "utf8", timeout: 20000 });
+      assert.equal(JSON.parse(edited.stdout.trim().split("\n").at(-1)).pass, false, `${id} premature edit must fail`);
+    } else {
+      assert.equal(verdict.pass, false, `${id} accept.js must fail on untouched starter`);
+    }
   }
 });
 
