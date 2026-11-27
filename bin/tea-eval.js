@@ -10,9 +10,14 @@ const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
-const { readJson, writeJson, slug, snapshotScenarios, validateSlots, batchInputs, candidateMatrixHash, existingBatch, currentJudgment, judgePacket, newBatch } = require("../lib/batch");
+const {
+  readJson, writeJson, slug, defaultHostPaths, collectHostPaths, collectKitTerms,
+  transcriptIssue, checkedRecord, pool, loadMatrix, loadScenarios, snapshotScenarios,
+  validateSlots, batchInputs, candidateMatrixHash, existingBatch, currentJudgment,
+  judgePacket, newBatch,
+} = require("../lib/batch");
 const { configLabel, runAcpx, parseTranscript, providerFailure, launchEnv } = require("../lib/acpx");
-const { normalizeVariant, prepareKit, prepareCandidate, collectChanges, computeMetrics, runAccept } = require("../lib/workspace");
+const { prepareKit, prepareCandidate, collectChanges, computeMetrics, runAccept } = require("../lib/workspace");
 const report = require("../lib/report");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -20,10 +25,6 @@ const SCENARIO_DIR = path.join(ROOT_DIR, "scenarios");
 const DEFAULT_MATRIX = path.join(ROOT_DIR, "matrices", "ranking-tea-stack.json");
 const PROBE_PROMPT =
   "List the first markdown heading line of every instruction or memory file you were given (verbatim). If none, reply exactly NONE. Do not use tools.";
-const HOST_CLAUDE_SKILLS = path.join(os.homedir(), ".claude", "skills");
-const HOST_AGENTS_SKILLS = path.join(os.homedir(), ".agents", "skills");
-const HOST_GEMINI_CONFIG = path.join(os.homedir(), ".gemini", "config");
-const HOST_REPO = ROOT_DIR;
 
 const HELP = `Usage: node bin/tea-eval.js <command> [options]
 
@@ -68,53 +69,6 @@ function parseArgs(argv) {
   return opts;
 }
 
-function loadMatrix(matrixPath) {
-  const resolved = path.resolve(matrixPath);
-  const raw = readJson(resolved);
-  const baseDir = path.dirname(resolved);
-  return {
-    ...raw,
-    variants: (raw.variants || []).map((variant) => normalizeVariant(variant, baseDir)),
-  };
-}
-
-function loadScenarios(filter) {
-  const wanted = filter ? filter.split(",") : null;
-  const available = fs
-    .readdirSync(SCENARIO_DIR)
-    .filter((id) => fs.existsSync(path.join(SCENARIO_DIR, id, "scenario.json")));
-  if (wanted) {
-    const missing = wanted.filter((id) => !available.includes(id));
-    if (missing.length) throw new Error(`unknown scenario(s): ${missing.join(", ")}`);
-  }
-  return available
-    .filter((id) => !wanted || wanted.includes(id))
-    .map((id) => {
-      const dir = path.join(SCENARIO_DIR, id);
-      return {
-        id,
-        dir,
-        ...readJson(path.join(dir, "scenario.json")),
-        prompt: fs.readFileSync(path.join(dir, "prompt.md"), "utf8").trim(),
-        rubric: fs.readFileSync(path.join(dir, "rubric.md"), "utf8"),
-      };
-    });
-}
-
-async function pool(tasks, parallel, worker) {
-  let next = 0;
-  let failure;
-  const lanes = Array.from({ length: Math.min(parallel, tasks.length) }, async () => {
-    try {
-      while (!failure && next < tasks.length) await worker(tasks[next++]);
-    } catch (error) {
-      failure ??= error;
-    }
-  });
-  await Promise.all(lanes);
-  if (failure) throw failure;
-}
-
 function withWorkDirs(fn) {
   const tmp = fs.realpathSync(os.tmpdir());
   const baseDir = fs.mkdtempSync(path.join(tmp, "work-"));
@@ -129,30 +83,6 @@ function withWorkDirs(fn) {
 
 function firstHeading(text) {
   return text ? text.split("\n").find((line) => line.startsWith("# ")) || null : null;
-}
-
-function isSameOrAncestor(dir, target) {
-  const rel = path.relative(dir, target);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-function collectHostPaths(kits, baseDir) {
-  const protectedRoots = [fs.realpathSync(os.tmpdir()), fs.realpathSync(os.homedir())];
-  if (baseDir && fs.existsSync(baseDir)) protectedRoots.push(fs.realpathSync(baseDir));
-  const extraDirs = Object.values(kits)
-    .flatMap((kit) => kit?.sourceDirs || [])
-    .filter((dir) => !protectedRoots.some((root) => isSameOrAncestor(dir, root)));
-  const files = [...new Set(Object.values(kits).flatMap((kit) => kit?.sourceFiles || []))].sort();
-  return {
-    dirs: [...new Set([HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_GEMINI_CONFIG, HOST_REPO, ...extraDirs])].sort(),
-    files,
-  };
-}
-
-function collectKitTerms(matrix, kits = {}) {
-  const fromKits = Object.values(kits).flatMap((kit) => [...(kit?.skillNames || []), kit?.probeSkill].filter(Boolean));
-  const fromMatrix = (matrix.variants || []).map((v) => v.probeSkill).filter(Boolean);
-  return [...new Set([...fromKits, ...fromMatrix])];
 }
 
 async function probe(matrix, kits, baseDir, logDir, parallel, providerEnvs) {
@@ -189,15 +119,6 @@ async function probe(matrix, kits, baseDir, logDir, parallel, providerEnvs) {
     if (problems.length) failures.push(label);
   });
   return failures;
-}
-
-function transcriptIssue(text, hostPaths = { dirs: [HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_GEMINI_CONFIG, HOST_REPO], files: [] }) {
-  if (!text.trim()) return "missing or empty transcript";
-  const dirs = Array.isArray(hostPaths) ? hostPaths : hostPaths.dirs || [];
-  const files = Array.isArray(hostPaths) ? [] : hostPaths.files || [];
-  if (dirs.some((p) => text.includes(`${p}/`) || text.includes(`"${p}"`))) return "host path in transcript";
-  if (files.some((f) => text.includes(f))) return "host path in transcript";
-  return null;
 }
 
 async function runOne(task, { kits, hostPaths, baseDir, outDir, timeoutSec, providerEnvs, batchId }) {
@@ -237,16 +158,6 @@ async function runOne(task, { kits, hostPaths, baseDir, outDir, timeoutSec, prov
   }
 }
 
-function checkedRecord(batchId, file, hostPaths, slot = {}) {
-  const run = readJson(file);
-  const id = path.basename(path.dirname(file));
-  if (run.batchId !== batchId || run.id !== id) return { ...slot, id, status: "invalid", reason: "candidate does not belong to this batch or slot" };
-  if (run.status !== "ok") return { ...slot, ...run };
-  const transcript = path.join(path.dirname(file), "transcript.ndjson");
-  const reason = transcriptIssue(fs.existsSync(transcript) ? fs.readFileSync(transcript, "utf8") : "", hostPaths);
-  return reason ? { ...slot, ...run, status: "invalid", reason } : run;
-}
-
 function* matrixTasks(matrix, scenarios) {
   for (const scenario of scenarios) {
     for (const config of matrix.configs) {
@@ -271,7 +182,7 @@ function batchTasks(outDir, matrix, scenarios, batchId, hostPaths) {
 async function commandRun(opts, matrix) {
   const outDir = path.resolve(opts.out || path.join(ROOT_DIR, "results", new Date().toISOString().replace(/[:.]/g, "-")));
   const saved = existingBatch(outDir);
-  const selected = loadScenarios(opts.scenarios || matrix.scenarios?.join(","));
+  const selected = loadScenarios(SCENARIO_DIR, opts.scenarios || matrix.scenarios?.join(","), { trimPrompt: true });
   const showPlan = (count) =>
     process.stdout.write(
       `out: ${outDir}\nscenarios: ${selected.map((s) => s.id).join(", ")}\nsessions: ${count} candidates + ${opts.skipProbe ? 0 : matrix.configs.length * matrix.variants.length} probes + ${selected.length * matrix.judges.length} judges (judge step)\n`,
@@ -280,7 +191,7 @@ async function commandRun(opts, matrix) {
   await withWorkDirs(async ({ baseDir, kitRoot, fixtureRoot }) => {
     const scenarios = snapshotScenarios(selected, SCENARIO_DIR, fixtureRoot);
     const kits = Object.fromEntries(matrix.variants.map((v) => [v.name, prepareKit(v, kitRoot)]));
-    const hostPaths = collectHostPaths(kits, baseDir);
+    const hostPaths = collectHostPaths(kits, baseDir, ROOT_DIR);
     const kitTerms = collectKitTerms(matrix, kits);
     const providerEnvs = new Map(matrix.configs.map((config) => [config, launchEnv(config)]));
     const inputs = batchInputs(matrix, scenarios, kits, providerEnvs, fixtureRoot);
@@ -318,7 +229,7 @@ function gradingInputs(opts, matrix) {
   }
   const identities = matrix.configs.flatMap((c) => [c.agent, c.model, c.model?.split("[")[0]]);
   const kitTerms = batch.kitTerms || collectKitTerms(matrix);
-  const hostPaths = batch.hostPaths || { dirs: [HOST_CLAUDE_SKILLS, HOST_AGENTS_SKILLS, HOST_GEMINI_CONFIG, HOST_REPO], files: [] };
+  const hostPaths = batch.hostPaths || defaultHostPaths(ROOT_DIR);
   const scenarios = batch.inputs.scenarios
     .filter((s) => !requested || requested.includes(s.id))
     .map((s) => ({ ...s, identities, kitTerms, rubric: fs.readFileSync(path.join(SCENARIO_DIR, s.id, "rubric.md"), "utf8") }));

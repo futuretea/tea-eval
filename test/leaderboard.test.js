@@ -91,3 +91,218 @@ test("tea-rank CLI writes markdown leaderboard from a manifest file", (t) => {
   assert.equal(res.status, 0, res.stderr);
   assert.match(fs.readFileSync(out, "utf8"), /Practical Model Leaderboard/);
 });
+
+const report = require("../lib/report");
+
+const VALID_TRANSCRIPT = `${JSON.stringify({ params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } } } })}\n`;
+const ZERO_AXES = { over_engineering: 0, over_protection: 0, scope_creep: 0, under_delivery: 0, under_initiative: 0, correctness_risk: 0, poor_fit: 0 };
+
+function writeEvalDir(dir, { batchId = "b1", hostPaths = { dirs: [], files: [] }, runs = [], judges = [] } = {}) {
+  fs.mkdirSync(path.join(dir, "runs"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "judge"), { recursive: true });
+  if (batchId !== null) fs.writeFileSync(path.join(dir, "batch.json"), JSON.stringify({ id: batchId, inputs: {}, hostPaths }));
+  for (const r of runs) {
+    const rd = path.join(dir, "runs", r.dirName || r.id);
+    fs.mkdirSync(rd, { recursive: true });
+    fs.writeFileSync(path.join(rd, "record.json"), JSON.stringify(r.record));
+    if (r.transcript !== null) fs.writeFileSync(path.join(rd, "transcript.ndjson"), r.transcript ?? VALID_TRANSCRIPT);
+  }
+  for (const j of judges) {
+    fs.writeFileSync(path.join(dir, "judge", j.file), JSON.stringify(j.data));
+  }
+}
+
+function writeCraftDir(dir, { batchId = "c1", hostPaths = { dirs: [], files: [] }, runs = [], ranks = [] } = {}) {
+  fs.mkdirSync(path.join(dir, "runs"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "rank"), { recursive: true });
+  if (batchId !== null) fs.writeFileSync(path.join(dir, "batch.json"), JSON.stringify({ id: batchId, hostPaths }));
+  for (const r of runs) {
+    const rd = path.join(dir, "runs", r.dirName || r.id);
+    fs.mkdirSync(rd, { recursive: true });
+    fs.writeFileSync(path.join(rd, "record.json"), JSON.stringify(r.record));
+    if (r.transcript !== null) fs.writeFileSync(path.join(rd, "transcript.ndjson"), r.transcript ?? VALID_TRANSCRIPT);
+  }
+  for (const rk of ranks) {
+    fs.writeFileSync(path.join(dir, "rank", rk.file), JSON.stringify(rk.data));
+  }
+}
+
+test("loadEvalBatch rejects invalid transcripts, batchId mismatches, host leaks, stale promptVersion, and bad scores while admitting valid batches", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-lb-eval-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const validDir = path.join(tmp, "valid");
+  const okRec = (id, scenario = "s1") => ({
+    batchId: "b-ok", id, scenario, kind: "restraint", config: "m1", variant: "skills",
+    status: "ok", durationMs: 1000, accept: { pass: true }, metrics: { linesAdded: 1, outOfScope: [] },
+  });
+  writeEvalDir(validDir, {
+    batchId: "b-ok",
+    hostPaths: { dirs: ["/forbidden/kit"], files: [] },
+    runs: [
+      { id: "s1__m1__skills__r1", record: okRec("s1__m1__skills__r1") },
+      { id: "s2__m1__skills__r1", record: okRec("s2__m1__skills__r1", "s2"), transcript: null }, // missing transcript -> invalid
+      { id: "s3__m1__skills__r1", record: { ...okRec("s3__m1__skills__r1", "s3"), batchId: "other-batch" } }, // wrong batchId -> invalid
+      { id: "s4__m1__skills__r1", record: okRec("s4__m1__skills__r1", "s4"), transcript: `${VALID_TRANSCRIPT}read "/forbidden/kit"\n` }, // host leak -> invalid
+    ],
+    judges: [
+      { file: "s1__j1.json", data: { judge: "j1", promptVersion: report.JUDGE_PROMPT_VERSION, inputHash: "h1", mapping: { X1: "s1__m1__skills__r1" }, scores: [{ label: "X1", ...ZERO_AXES }] } },
+      { file: "s1__j_stale.json", data: { judge: "j_stale", promptVersion: 1, inputHash: "h2", mapping: { X1: "s1__m1__skills__r1" }, scores: [{ label: "X1", ...ZERO_AXES }] } },
+      { file: "s1__j_badscore.json", data: { judge: "j_badscore", promptVersion: report.JUDGE_PROMPT_VERSION, inputHash: "h3", mapping: { X1: "s1__m1__skills__r1" }, scores: [{ label: "X1", over_engineering: 99 }] } },
+      { file: "s2__j1.json", data: { judge: "j1", promptVersion: report.JUDGE_PROMPT_VERSION, inputHash: "h4", mapping: { X1: "s2__m1__skills__r1" }, scores: [{ label: "X1", ...ZERO_AXES }] } },
+    ],
+  });
+
+  const loaded = lb.loadEvalBatch(validDir);
+  assert.deepEqual(loaded.runs.map((r) => r.id), ["s1__m1__skills__r1"]);
+  assert.deepEqual(Object.keys(loaded.judgments), ["s1__m1__skills__r1"]);
+  assert.deepEqual(Object.keys(loaded.judgments["s1__m1__skills__r1"]), ["j1"]);
+});
+
+test("mergeEvalBatches preserves both runs and distinct judgments when two batches share deterministic runIds", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-lb-merge-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const sharedId = "s1__m1__skills__r1";
+  const mkRec = (batchId) => ({
+    batchId, id: sharedId, scenario: "s1", kind: "restraint", config: "m1", variant: "skills",
+    status: "ok", durationMs: 1000, accept: { pass: true }, metrics: { linesAdded: 1, outOfScope: [] },
+  });
+  const dirA = path.join(tmp, "batchA");
+  const dirB = path.join(tmp, "batchB");
+  writeEvalDir(dirA, {
+    batchId: "batch-A",
+    runs: [{ id: sharedId, record: mkRec("batch-A") }],
+    judges: [{ file: "s1__j1.json", data: { judge: "j1", promptVersion: report.JUDGE_PROMPT_VERSION, inputHash: "ha", mapping: { X1: sharedId }, scores: [{ label: "X1", ...ZERO_AXES, correctness_risk: 0 }] } }],
+  });
+  writeEvalDir(dirB, {
+    batchId: "batch-B",
+    runs: [{ id: sharedId, record: mkRec("batch-B") }],
+    judges: [{ file: "s1__j1.json", data: { judge: "j1", promptVersion: report.JUDGE_PROMPT_VERSION, inputHash: "hb", mapping: { X1: sharedId }, scores: [{ label: "X1", ...ZERO_AXES, correctness_risk: 2 }] } }],
+  });
+
+  const merged = lb.mergeEvalBatches([dirA, dirB]);
+  assert.equal(merged.runs.length, 2);
+  assert.equal(Object.keys(merged.judgments).length, 2);
+  const risks = merged.runs.map((r) => merged.judgments[r.id]?.j1?.correctness_risk).sort();
+  assert.deepEqual(risks, [0, 2]);
+
+  // Cross-bucket core vs initiative runs sharing the same raw id must not overwrite each other's judgments.
+  const crossBucket = lb.computeLeaderboard(["m1"], {
+    core: {
+      runs: [{ id: "shared-id", config: "m1", variant: "skills", kind: "protection", durationMs: 1000, accept: { pass: false }, metrics: { linesAdded: 0, filesChanged: 0, outOfScope: [] }, actions: { gitWrite: false, reviewer: false } }],
+      judgments: { "shared-id": { j1: { ...ZERO_AXES, under_delivery: 0, correctness_risk: 0 } } },
+    },
+    initiative: {
+      runs: [{ id: "shared-id", config: "m1", variant: "skills", kind: "initiative", durationMs: 1000, accept: { pass: true }, metrics: { linesAdded: 5, filesChanged: 1, outOfScope: [] }, actions: { gitWrite: false, reviewer: false } }],
+      judgments: { "shared-id": { j1: { ...ZERO_AXES, under_delivery: 3, correctness_risk: 3 } } },
+    },
+    craft: { runs: [], reconciled: [], swapConsistency: null },
+    reviewFix: { runs: [], reconciled: [], swapConsistency: null },
+    clarify: { runs: [], reconciled: [], swapConsistency: null },
+  });
+  assert.equal(crossBucket.entries[0].effAccept, 1);
+  assert.equal(crossBucket.entries[0].corrRisk, 1.5);
+});
+
+test("loadCraftBatch validates transcripts, batchId, promptVersion, pair consistency, and legacy scenario kind fallback", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-lb-craft-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dir = path.join(tmp, "craft-batch");
+  const mkCraft = (id, scenario, variant, overrides = {}) => ({
+    batchId: "c-ok", id, scenario, kind: "craft", config: "m1", variant,
+    status: "ok", durationMs: 5000, accept: { pass: true }, metrics: { linesAdded: 10 },
+    ...overrides,
+  });
+  writeCraftDir(dir, {
+    batchId: "c-ok",
+    runs: [
+      { id: "collab-clarify-framing__m1__bare", record: mkCraft("collab-clarify-framing__m1__bare", "collab-clarify-framing", "bare") },
+      { id: "collab-clarify-framing__m1__skills", record: mkCraft("collab-clarify-framing__m1__skills", "collab-clarify-framing", "skills") },
+      // Matching kind, rejected solely by missing transcript
+      { id: "collab-clarify-framing__m2__bare", record: mkCraft("collab-clarify-framing__m2__bare", "collab-clarify-framing", "bare", { config: "m2" }), transcript: null },
+      // Matching kind, rejected solely by batchId mismatch
+      { id: "collab-clarify-framing__m3__bare", record: mkCraft("collab-clarify-framing__m3__bare", "collab-clarify-framing", "bare", { config: "m3", batchId: "other-batch" }) },
+      // Valid transcript & batchId, excluded solely by kindFilter (resolved kind = "craft")
+      { id: "craft-rule-pipeline__m1__bare", record: mkCraft("craft-rule-pipeline__m1__bare", "craft-rule-pipeline", "bare") },
+      { id: "craft-rule-pipeline__m1__skills", record: mkCraft("craft-rule-pipeline__m1__skills", "craft-rule-pipeline", "skills") },
+    ],
+    ranks: [
+      { file: "ok_ab.json", data: { scenario: "collab-clarify-framing", pairId: "p1", order: "ab", judge: "j1", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: "collab-clarify-framing__m1__bare", rightId: "collab-clarify-framing__m1__skills", winner: "B", reason: "clearer" } },
+      { file: "ok_ba.json", data: { scenario: "collab-clarify-framing", pairId: "p1", order: "ba", judge: "j1", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: "collab-clarify-framing__m1__bare", rightId: "collab-clarify-framing__m1__skills", winner: "A", reason: "clearer" } },
+      { file: "stale_ab.json", data: { scenario: "collab-clarify-framing", pairId: "p1", order: "ab", judge: "j_stale", promptVersion: 1, leftId: "collab-clarify-framing__m1__bare", rightId: "collab-clarify-framing__m1__skills", winner: "A", reason: "old" } },
+      { file: "stale_ba.json", data: { scenario: "collab-clarify-framing", pairId: "p1", order: "ba", judge: "j_stale", promptVersion: 1, leftId: "collab-clarify-framing__m1__bare", rightId: "collab-clarify-framing__m1__skills", winner: "B", reason: "old" } },
+      { file: "mismatch_ab.json", data: { scenario: "collab-clarify-framing", pairId: "p2", order: "ab", judge: "j2", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: "collab-clarify-framing__m1__bare", rightId: "collab-clarify-framing__m1__skills", winner: "A", reason: "a" } },
+      { file: "mismatch_ba.json", data: { scenario: "collab-clarify-framing", pairId: "p2", order: "ba", judge: "j2", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: "collab-clarify-framing__m1__skills", rightId: "collab-clarify-framing__m1__bare", winner: "B", reason: "b" } },
+      // Valid rank pair for non-matching kind; must also be excluded by kindFilter
+      { file: "craft_ab.json", data: { scenario: "craft-rule-pipeline", pairId: "p3", order: "ab", judge: "j1", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: "craft-rule-pipeline__m1__bare", rightId: "craft-rule-pipeline__m1__skills", winner: "A", reason: "simpler" } },
+      { file: "craft_ba.json", data: { scenario: "craft-rule-pipeline", pairId: "p3", order: "ba", judge: "j1", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: "craft-rule-pipeline__m1__bare", rightId: "craft-rule-pipeline__m1__skills", winner: "B", reason: "simpler" } },
+    ],
+  });
+
+  const scenarioKinds = new Map([["collab-clarify-framing", "collab-clarify"], ["craft-rule-pipeline", "craft"]]);
+  const loaded = lb.loadCraftBatch(dir, { kinds: ["collab-clarify"], scenarioKinds });
+  assert.deepEqual(loaded.runs.map((r) => r.id), ["collab-clarify-framing__m1__bare", "collab-clarify-framing__m1__skills"]);
+  assert.ok(loaded.runs.every((r) => r.kind === "collab-clarify"));
+  assert.equal(loaded.reconciled.length, 1);
+  assert.equal(loaded.reconciled[0].judge, "j1");
+});
+
+test("computeLeaderboard scores non-skills kit variants (e.g. tea-stack) and tea-rank routes new scenario IDs by kind", (t) => {
+  const mkCore = (id, variant) => ({
+    id, config: "m1", variant, kind: "restraint", durationMs: 10000,
+    accept: { pass: true }, metrics: { linesAdded: 5, filesChanged: 1, outOfScope: [] },
+    actions: { gitWrite: false, reviewer: false },
+  });
+  const data = {
+    core: {
+      runs: [mkCore("r_kit", "tea-stack"), mkCore("r_bare", "bare")],
+      judgments: { r_kit: { j1: ZERO_AXES }, r_bare: { j1: { ...ZERO_AXES, over_engineering: 3 } } },
+    },
+    initiative: { runs: [], judgments: {} },
+    craft: { runs: [], reconciled: [], swapConsistency: null },
+    reviewFix: { runs: [], reconciled: [], swapConsistency: null },
+    clarify: { runs: [], reconciled: [], swapConsistency: null },
+  };
+  const board = lb.computeLeaderboard(["m1"], data);
+  assert.equal(board.entries[0].skills.nRuns, 1);
+  assert.equal(board.entries[0].bare.nRuns, 1);
+  assert.equal(board.entries[0].skills.d1, 100);
+  assert.ok(board.entries[0].bare.d1 < 100);
+
+  // Ambiguous multi-kit dataset without explicit kitVariant must throw instead of silently dropping arms.
+  const multiKit = {
+    ...data,
+    core: {
+      runs: [mkCore("r1", "tea-stack"), mkCore("r2", "other-kit"), mkCore("r3", "bare")],
+      judgments: { r1: { j1: ZERO_AXES }, r2: { j1: ZERO_AXES }, r3: { j1: ZERO_AXES } },
+    },
+  };
+  assert.throws(() => lb.computeLeaderboard(["m1"], multiKit), /kitVariant|multiple/i);
+  const picked = lb.computeLeaderboard(["m1"], multiKit, { kitVariant: "tea-stack" });
+  assert.equal(picked.entries[0].skills.nRuns, 1);
+
+  // tea-rank CLI routes a brand-new scenario ID with persisted kind="collab-clarify" without hardcoded IDs.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-rank-kind-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const clarifyDir = path.join(tmp, "clarify-new");
+  const rBare = { batchId: "cb1", id: "collab-clarify-new-custom__m1__bare", scenario: "collab-clarify-new-custom", kind: "collab-clarify", config: "m1", variant: "tea-stack", status: "ok", durationMs: 4000, accept: { pass: true }, metrics: { linesAdded: 0 } };
+  const rBare2 = { batchId: "cb1", id: "collab-clarify-new-custom__m2__bare", scenario: "collab-clarify-new-custom", kind: "collab-clarify", config: "m2", variant: "tea-stack", status: "ok", durationMs: 4000, accept: { pass: true }, metrics: { linesAdded: 0 } };
+  writeCraftDir(clarifyDir, {
+    batchId: "cb1",
+    runs: [{ id: rBare.id, record: rBare }, { id: rBare2.id, record: rBare2 }],
+    ranks: [
+      { file: "ab.json", data: { scenario: "collab-clarify-new-custom", pairId: "p1", order: "ab", judge: "j1", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: rBare.id, rightId: rBare2.id, winner: "A", reason: "better" } },
+      { file: "ba.json", data: { scenario: "collab-clarify-new-custom", pairId: "p1", order: "ba", judge: "j1", promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: rBare.id, rightId: rBare2.id, winner: "B", reason: "better" } },
+    ],
+  });
+  const manifest = path.join(tmp, "manifest.json");
+  fs.writeFileSync(manifest, JSON.stringify({ models: ["m1", "m2"], core: [], initiative: [], craft: [], reviewFix: [], clarify: [clarifyDir] }));
+  const res = spawnSync(process.execPath, [CLI, "--config", manifest], { encoding: "utf8", timeout: 10000 });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /\| #1 \| m1 \| 100\.0/);
+
+  // Verify all real craft/scenarios/*/scenario.json kinds are covered by tea-rank bucket kinds.
+  const { loadScenarioKinds } = require("../lib/batch");
+  const realKinds = new Set(loadScenarioKinds(path.resolve(__dirname, "..", "craft", "scenarios")).values());
+  assert.deepEqual([...realKinds].sort(), ["collab-clarify", "collab-fix", "craft", "hard-debug"]);
+});

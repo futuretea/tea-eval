@@ -142,13 +142,16 @@ test("CLI rank --dry-run writes nothing and CLI report validates deterministic p
     judges: [{ agent: "claude", model: "j1" }],
   };
   fs.writeFileSync(path.join(out, "matrix.json"), JSON.stringify(matrix, null, 2));
+  fs.writeFileSync(path.join(out, "batch.json"), JSON.stringify({ id: "legacy-craft-batch", hostPaths: { dirs: [], files: [] } }, null, 2));
+  const validTranscript = `${JSON.stringify({ params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } } } })}\n`;
   const writeRun = (variant, linesAdded) => {
     const id = `craft-rule-pipeline__codex_m1__${variant}`;
     const dir = path.join(out, "runs", id);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "diff.patch"), `+// ${variant}\n`);
+    fs.writeFileSync(path.join(dir, "transcript.ndjson"), validTranscript);
     fs.writeFileSync(path.join(dir, "record.json"), JSON.stringify({
-      id, scenario: "craft-rule-pipeline", kind: "craft", config: "codex/m1", variant,
+      batchId: "legacy-craft-batch", id, scenario: "craft-rule-pipeline", kind: "craft", config: "codex/m1", variant,
       status: "ok", durationMs: 10000, finalText: "", accept: { pass: true, checks: [] },
       metrics: { linesAdded },
     }));
@@ -185,4 +188,129 @@ test("CLI rank --dry-run writes nothing and CLI report validates deterministic p
   assert.equal(repStale.status, 0, repStale.stderr);
   const mdStale = fs.readFileSync(path.join(out, "report.md"), "utf8");
   assert.match(mdStale, /overall position-swap consistency: -/);
+});
+
+test("buildPairwisePrompt redacts kitTerms without corrupting unrelated words", () => {
+  const prompt = craft.buildPairwisePrompt({
+    userPrompt: "Clarify",
+    rubric: "Judge questions",
+    kitTerms: ["using-tea-stack", "guard-policy", "fix", "debug", "settle", "job", "note", "os"],
+    showFinal: true,
+    candidateA: {
+      accept: { pass: true, checks: [] },
+      patch: "+// checked via using-tea-stack, guard-policy, skills/debug, $[fix]\n+function finish(item, settle, result) { return os.tmpdir(); }\n",
+      finalText: "### Fix Summary\nApplied using-tea-stack, .claude/skills/debug/SKILL.md, .codex/AGENTS.md, .gemini/config/AGENTS.md, .agents/skills/x/SKILL.md; Durable background job and safeguard stays intact.",
+    },
+    candidateB: { accept: { pass: true, checks: [] }, patch: "", finalText: "Question about debug.js?" },
+  });
+  assert.doesNotMatch(prompt, /using-tea-stack|guard-policy|skills\/debug|\$\[fix\]|\.claude\/|\.codex\/|\.gemini\/|\.agents\/|SKILL\.md|AGENTS\.md|\.\[agent\]/i);
+  assert.match(prompt, /\[skill\]/);
+  assert.match(prompt, /function finish\(item, settle, result\)/);
+  assert.match(prompt, /### Fix Summary/);
+  assert.match(prompt, /Durable background job and safeguard stays intact/);
+  assert.match(prompt, /Question about debug\.js\?/);
+});
+
+test("tea-craft enforces batch input immutability, persists scenario.kind, and invalidates rank cache on diff edits", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tea-craft-batch-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const out = path.join(root, "result");
+  const kitDir = path.join(root, "sample-kit");
+  fs.mkdirSync(path.join(kitDir, "skills", "using-craft-kit"), { recursive: true });
+  const rules = path.join(kitDir, "AGENTS.md");
+  fs.writeFileSync(rules, "# Craft Rules v1\n");
+  fs.writeFileSync(path.join(kitDir, "skills", "using-craft-kit", "SKILL.md"), "---\nname: using-craft-kit\n---\n");
+
+  const matrix = path.join(root, "matrix.json");
+  fs.writeFileSync(matrix, JSON.stringify({
+    timeoutSec: 20,
+    scenarios: ["collab-clarify-framing"],
+    configs: [{ agent: "claude", model: "candidate" }],
+    variants: [
+      { name: "bare", rules: null },
+      { name: "sample", rules: "sample-kit/AGENTS.md", skills: "sample-kit/skills" },
+    ],
+    judges: [{ agent: "claude", model: "grader" }],
+  }, null, 2));
+
+  const acpx = path.join(root, "acpx");
+  fs.writeFileSync(
+    acpx,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv.includes('--version')) { console.log('local-fixture'); process.exit(0); }
+const prompt = fs.readFileSync(0, 'utf8');
+let text = 'Need clarification on using-craft-kit boundary.';
+if (process.argv.includes('grader')) {
+  text = JSON.stringify({ winner: 'A', craft_axis: 'clarity', reason: 'Clearer questions.' });
+}
+console.log(JSON.stringify({params:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}}));
+console.log(JSON.stringify({result:{stopReason:'end_turn'}}));
+`,
+    { mode: 0o755 },
+  );
+
+  const env = { ...process.env, PATH: `${root}:${process.env.PATH}` };
+  const exec = (cmd, ...args) => spawnSync(process.execPath, [CRAFT_CLI, cmd, "--matrix", matrix, "--out", out, ...args], { encoding: "utf8", env, timeout: 30000 });
+
+  const run1 = exec("run");
+  assert.equal(run1.status, 0, run1.stderr);
+
+  // Batch inputs and kitTerms persisted; real scenario.kind persisted (not hardcoded "craft").
+  const batch = JSON.parse(fs.readFileSync(path.join(out, "batch.json"), "utf8"));
+  assert.ok(batch.inputs, "batch.json must record inputs hash");
+  assert.ok(Array.isArray(batch.kitTerms) && batch.kitTerms.includes("using-craft-kit"));
+  const runIds = fs.readdirSync(path.join(out, "runs")).sort();
+  assert.equal(runIds.length, 2);
+  for (const id of runIds) {
+    const rec = JSON.parse(fs.readFileSync(path.join(out, "runs", id, "record.json"), "utf8"));
+    assert.equal(rec.status, "ok");
+    assert.equal(rec.kind, "collab-clarify");
+  }
+
+  // Positive resume: unchanged inputs produce 0 sessions to run.
+  const resumeOk = exec("run", "--dry-run");
+  assert.equal(resumeOk.status, 0, resumeOk.stderr);
+  assert.match(resumeOk.stdout, /craft sessions: 0/);
+
+  // Negative resume: editing kit rules must refuse reusing the same --out.
+  fs.appendFileSync(rules, "v2 change\n");
+  const resumeChanged = exec("run", "--dry-run");
+  assert.notEqual(resumeChanged.status, 0, resumeChanged.stdout);
+  assert.match(resumeChanged.stderr, /new.*--out/i);
+
+  // Rank runs 2 sessions (ab/ba), redacts kitTerms in bundles, writes inputHash, and caches cleanly.
+  const rank1 = exec("rank");
+  assert.equal(rank1.status, 0, rank1.stderr);
+  assert.match(rank1.stdout, /pairwise judge sessions: 2/);
+  const bundleFiles = fs.readdirSync(path.join(out, "bundles"));
+  assert.equal(bundleFiles.length, 1);
+  const bundleText = fs.readFileSync(path.join(out, "bundles", bundleFiles[0]), "utf8");
+  assert.doesNotMatch(bundleText, /using-craft-kit/);
+  assert.match(bundleText, /\[skill\]/);
+  const rankFiles = fs.readdirSync(path.join(out, "rank")).filter((f) => f.endsWith(".json"));
+  assert.equal(rankFiles.length, 2);
+  for (const f of rankFiles) {
+    const saved = JSON.parse(fs.readFileSync(path.join(out, "rank", f), "utf8"));
+    assert.ok(typeof saved.inputHash === "string" && saved.inputHash.length > 0);
+  }
+  const rankCached = exec("rank", "--dry-run");
+  assert.equal(rankCached.status, 0, rankCached.stderr);
+  assert.match(rankCached.stdout, /pairwise judge sessions: 0/);
+
+  // Modern hashed batch report admits valid inputHash verdicts.
+  const reportFresh = exec("report");
+  assert.equal(reportFresh.status, 0, reportFresh.stderr);
+  const mdFresh = fs.readFileSync(path.join(out, "report.md"), "utf8");
+  assert.match(mdFresh, /overall position-swap consistency: (?:0%|100%)/);
+  assert.match(mdFresh, /collab-clarify-framing/);
+
+  // Dependency-state change: mutating a candidate's diff.patch must invalidate cached rank verdicts in both rank and report.
+  fs.appendFileSync(path.join(out, "runs", runIds[0], "diff.patch"), "+// mutated diff\n");
+  const rankInvalidated = exec("rank", "--dry-run");
+  assert.equal(rankInvalidated.status, 0, rankInvalidated.stderr);
+  assert.match(rankInvalidated.stdout, /pairwise judge sessions: 2/);
+  const reportStale = exec("report");
+  assert.equal(reportStale.status, 0, reportStale.stderr);
+  assert.match(fs.readFileSync(path.join(out, "report.md"), "utf8"), /overall position-swap consistency: -/);
 });

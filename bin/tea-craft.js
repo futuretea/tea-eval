@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // Decoupled engineering-craft & refactoring A/B blind-ranking CLI.
-// Reuses lib/acpx.js and lib/workspace.js sandbox isolation without touching tea-eval core.
+// Reuses lib/batch.js, lib/acpx.js, and lib/workspace.js shared integrity and isolation boundaries.
 
 "use strict";
 
@@ -9,38 +9,19 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { runAcpx, parseTranscript, providerFailure, configLabel, launchEnv } = require("../lib/acpx");
-const { prepareKit, prepareCandidate, collectChanges, computeMetrics, normalizeVariant, runAccept } = require("../lib/workspace");
-const { readJson, writeJson, slug, validateSlots } = require("../lib/batch");
+const { prepareKit, prepareCandidate, collectChanges, computeMetrics, runAccept } = require("../lib/workspace");
+const {
+  writeJson, slug, collectHostPaths, collectKitTerms, transcriptIssue, checkedRecord,
+  pool, loadMatrix, loadScenarios, validateSlots, snapshotCraftScenarios, craftBatchInputs,
+  candidateMatrixHash, existingBatch, rankPacket, currentRankVerdict, newBatch,
+} = require("../lib/batch");
+const { readBatchMeta } = require("../lib/results");
 const craft = require("../lib/craft");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const CRAFT_SCENARIO_DIR = path.join(ROOT_DIR, "craft", "scenarios");
-const HOST_PATHS_BASE = [
-  path.join(os.homedir(), ".claude", "skills"),
-  path.join(os.homedir(), ".agents", "skills"),
-  path.join(os.homedir(), ".gemini", "config"),
-  ROOT_DIR,
-];
-
-function collectHostPaths(kits, baseDir) {
-  const roots = [fs.realpathSync(os.tmpdir()), fs.realpathSync(os.homedir())];
-  if (baseDir && fs.existsSync(baseDir)) roots.push(fs.realpathSync(baseDir));
-  const isAnc = (dir, target) => {
-    const rel = path.relative(dir, target);
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-  };
-  const extra = Object.values(kits).flatMap((k) => k?.sourceDirs || []).filter((d) => !roots.some((r) => isAnc(d, r)));
-  const files = [...new Set(Object.values(kits).flatMap((k) => k?.sourceFiles || []))].sort();
-  return { dirs: [...new Set([...HOST_PATHS_BASE, ...extra])].sort(), files };
-}
-
-function transcriptIssue(text, hostPaths) {
-  if (!text.trim()) return "missing or empty transcript";
-  if ((hostPaths.dirs || []).some((p) => text.includes(`${p}/`) || text.includes(`"${p}"`))) return "host path in transcript";
-  if ((hostPaths.files || []).some((f) => text.includes(f))) return "host path in transcript";
-  return null;
-}
 
 const HELP = `Usage: node bin/tea-craft.js <run|rank|report> [options]
 
@@ -70,79 +51,63 @@ function parseArgs(argv) {
   return opts;
 }
 
-async function pool(items, limit, worker) {
-  let next = 0;
-  let failure;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    try {
-      while (!failure && next < items.length) await worker(items[next++]);
-    } catch (err) {
-      failure ??= err;
-    }
-  }));
-  if (failure) throw failure;
+function withWorkDirs(fn) {
+  const tmp = fs.realpathSync(os.tmpdir());
+  const baseDir = fs.mkdtempSync(path.join(tmp, "tea-craft-"));
+  const kitRoot = fs.mkdtempSync(path.join(tmp, "tea-craft-kits-"));
+  const fixtureRoot = fs.mkdtempSync(path.join(tmp, "tea-craft-inputs-"));
+  return Promise.resolve(fn({ baseDir, kitRoot, fixtureRoot })).finally(() => {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+    fs.rmSync(baseDir, { recursive: true, force: true });
+    fs.rmSync(kitRoot, { recursive: true, force: true });
+  });
 }
 
-function loadCraftScenarios(filter) {
-  const wanted = filter ? filter.split(",") : null;
-  const available = fs.readdirSync(CRAFT_SCENARIO_DIR).filter((id) => fs.existsSync(path.join(CRAFT_SCENARIO_DIR, id, "scenario.json")));
-  if (wanted) {
-    const missing = wanted.filter((id) => !available.includes(id));
-    if (missing.length) throw new Error(`unknown craft scenario(s): ${missing.join(", ")}`);
-  }
-  return available
-    .filter((id) => !wanted || wanted.includes(id))
-    .sort()
-    .map((id) => {
-      const dir = path.join(CRAFT_SCENARIO_DIR, id);
-      return {
-        id,
-        dir,
-        ...readJson(path.join(dir, "scenario.json")),
-        prompt: fs.readFileSync(path.join(dir, "prompt.md"), "utf8"),
-        rubric: fs.readFileSync(path.join(dir, "rubric.md"), "utf8"),
-      };
-    });
-}
-
-function loadMatrix(file) {
-  const resolved = path.resolve(file);
-  const raw = readJson(resolved);
-  const baseDir = path.dirname(resolved);
-  return { ...raw, variants: (raw.variants || []).map((v) => normalizeVariant(v, baseDir)) };
-}
-
-async function commandRun(opts, matrix) {
-  const outDir = path.resolve(opts.out || path.join(ROOT_DIR, "results", `craft-${Date.now()}`));
-  const scenarios = loadCraftScenarios(opts.scenarios || matrix.scenarios?.join(","));
-  const tasks = [];
+function* craftSlots(matrix, scenarios) {
   for (const scenario of scenarios) {
     for (const config of matrix.configs) {
       for (const variant of matrix.variants) {
         const id = `${scenario.id}__${slug(configLabel(config))}__${variant.name}`;
-        const recPath = path.join(outDir, "runs", id, "record.json");
-        const existing = fs.existsSync(recPath) ? readJson(recPath) : null;
-        if (existing?.status !== "ok") tasks.push({ scenario, config, variant, id });
+        yield { scenario, config, variant, id };
       }
     }
   }
-  process.stdout.write(`out: ${outDir}\nscenarios: ${scenarios.map((s) => s.id).join(", ")}\ncraft sessions: ${tasks.length}\n`);
-  if (opts.dryRun) return;
-  fs.mkdirSync(outDir, { recursive: true });
-  const savedBatch = fs.existsSync(path.join(outDir, "batch.json")) ? readJson(path.join(outDir, "batch.json")) : null;
-  const batchId = savedBatch ? savedBatch.id : randomUUID();
-  const tmpRoot = fs.realpathSync(os.tmpdir());
-  const baseDir = fs.mkdtempSync(path.join(tmpRoot, "tea-craft-"));
-  const kitRoot = fs.mkdtempSync(path.join(tmpRoot, "tea-craft-kits-"));
-  try {
+}
+
+async function commandRun(opts, matrix) {
+  const outDir = path.resolve(opts.out || path.join(ROOT_DIR, "results", `craft-${Date.now()}`));
+  const saved = existingBatch(outDir);
+  const selected = loadScenarios(CRAFT_SCENARIO_DIR, opts.scenarios || matrix.scenarios?.join(","), { unknownLabel: "craft scenario" });
+  const showPlan = (count) =>
+    process.stdout.write(`out: ${outDir}\nscenarios: ${selected.map((s) => s.id).join(", ")}\ncraft sessions: ${count}\n`);
+  if (opts.dryRun && !saved) return showPlan([...craftSlots(matrix, selected)].length);
+  await withWorkDirs(async ({ baseDir, kitRoot, fixtureRoot }) => {
+    const scenarios = snapshotCraftScenarios(selected, fixtureRoot);
     const kits = Object.fromEntries(matrix.variants.map((v) => [v.name, prepareKit(v, kitRoot)]));
-    const hostPaths = collectHostPaths(kits, baseDir);
+    const hostPaths = collectHostPaths(kits, baseDir, ROOT_DIR);
+    const kitTerms = collectKitTerms(matrix, kits);
     const providerEnvs = new Map(matrix.configs.map((c) => [c, launchEnv(c)]));
-    if (!fs.existsSync(path.join(outDir, "matrix.json"))) writeJson(path.join(outDir, "matrix.json"), { ...matrix, scenarios: scenarios.map((s) => s.id) });
-    if (!savedBatch) writeJson(path.join(outDir, "batch.json"), { id: batchId, hostPaths });
+    const inputs = craftBatchInputs(matrix, scenarios, kits, providerEnvs);
+    if (saved && !isDeepStrictEqual(saved.inputs, inputs)) throw newBatch();
+    const batchId = saved?.id ?? randomUUID();
+    const tasks = [...craftSlots(matrix, scenarios)].filter(({ scenario, config, variant, id }) => {
+      const recPath = path.join(outDir, "runs", id, "record.json");
+      if (!fs.existsSync(recPath)) return true;
+      const slot = { scenario: scenario.id, kind: scenario.kind || "craft", config: configLabel(config), variant: variant.name };
+      return checkedRecord(batchId, recPath, hostPaths, slot).status !== "ok";
+    });
+    showPlan(tasks.length);
+    if (opts.dryRun) return;
+    fs.mkdirSync(outDir, { recursive: true });
+    if (!saved) {
+      writeJson(path.join(outDir, "matrix.json"), { ...matrix, scenarios: scenarios.map((s) => s.id) });
+      writeJson(path.join(outDir, "batch.json"), { id: batchId, inputs, hostPaths, kitTerms });
+    }
     await pool(tasks, opts.parallel, async ({ scenario, config, variant, id }) => {
       const runDir = path.join(outDir, "runs", id);
+      const slot = { batchId, id, scenario: scenario.id, kind: scenario.kind || "craft", config: configLabel(config), variant: variant.name };
       fs.mkdirSync(runDir, { recursive: true });
+      writeJson(path.join(runDir, "record.json"), { ...slot, status: "invalid", reason: "run did not finish" });
       const ws = prepareCandidate({ projectDir: path.join(scenario.dir, "project"), projectName: scenario.project, agent: config.agent, kit: kits[variant.name], baseDir });
       const transcriptPath = path.join(runDir, "transcript.ndjson");
       try {
@@ -151,17 +116,17 @@ async function commandRun(opts, matrix) {
         const parsed = parseTranscript(raw);
         const changes = collectChanges(ws.cwd, ws.base);
         fs.writeFileSync(path.join(runDir, "diff.patch"), changes.patch);
-        const providerErr = providerFailure(parsed);
-        const reason =
-          transcriptIssue(raw, hostPaths) ||
-          (result.code !== 0 ? `acpx exited ${result.code}` : null) ||
-          (parsed.stopReason !== "end_turn" ? `stopReason=${parsed.stopReason || "missing"}` : null) ||
-          (parsed.errors.length ? parsed.errors[0] : null) ||
-          providerErr;
+        const reasons = [providerFailure(parsed), transcriptIssue(raw, hostPaths), ...parsed.errors].filter(Boolean);
+        if (result.code !== 0) reasons.push(`acpx exited ${result.code}`);
+        if (parsed.stopReason !== "end_turn") reasons.push(`stopReason=${parsed.stopReason || "missing"}`);
         const record = {
-          batchId, id, scenario: scenario.id, kind: "craft", config: configLabel(config), variant: variant.name,
-          status: reason ? "invalid" : "ok", reason, acpxVersion: result.acpxVersion, durationMs: result.durationMs,
-          usage: parsed.usage, finalText: parsed.finalText,
+          ...slot,
+          status: reasons.length ? "invalid" : "ok",
+          reason: reasons.join("; ") || undefined,
+          acpxVersion: result.acpxVersion,
+          durationMs: result.durationMs,
+          usage: parsed.usage,
+          finalText: parsed.finalText,
           metrics: computeMetrics(changes, scenario.scope, parsed.finalText),
           accept: runAccept(path.join(scenario.dir, "accept.js"), ws.cwd),
         };
@@ -171,43 +136,51 @@ async function commandRun(opts, matrix) {
         ws.cleanup.forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
       }
     });
-  } finally {
-    fs.rmSync(baseDir, { recursive: true, force: true });
-    fs.rmSync(kitRoot, { recursive: true, force: true });
-  }
+  });
 }
 
-function loadRuns(outDir, scenarios) {
+function loadRuns(outDir, scenarios, { batchId, hostPaths }) {
   const runsDir = path.join(outDir, "runs");
   if (!fs.existsSync(runsDir)) return [];
   const wanted = new Set(scenarios.map((s) => s.id));
+  const kindByScenario = new Map(scenarios.map((s) => [s.id, s.kind || "craft"]));
   return fs.readdirSync(runsDir)
+    .sort()
     .map((id) => path.join(runsDir, id, "record.json"))
     .filter((f) => fs.existsSync(f))
     .map((f) => {
-      const r = readJson(f);
+      const checked = checkedRecord(batchId, f, hostPaths);
       const dir = path.dirname(f);
       const patchFile = path.join(dir, "diff.patch");
       const patch = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, "utf8") : "";
       const tf = path.join(dir, "transcript.ndjson");
-      const finalText = fs.existsSync(tf) ? parseTranscript(fs.readFileSync(tf, "utf8")).finalText : r.finalText;
-      return { ...r, finalText, patch, patchChars: patch.trim().length };
+      const finalText = checked.status === "ok" && fs.existsSync(tf) ? parseTranscript(fs.readFileSync(tf, "utf8")).finalText : checked.finalText;
+      const kind = checked.kind && checked.kind !== "craft" ? checked.kind : kindByScenario.get(checked.scenario) || checked.kind || "craft";
+      return { ...checked, kind, finalText, patch, patchChars: patch.trim().length };
     })
-    .filter((r) => wanted.has(r.scenario));
+    .filter((r) => !r.scenario || wanted.has(r.scenario));
 }
 
-function validRankCache(file, pair, order, jLabel) {
-  if (!fs.existsSync(file)) return null;
-  const saved = readJson(file);
-  const match = saved.leftId === pair.left.id && saved.rightId === pair.right.id && saved.order === order && saved.judge === jLabel && saved.promptVersion === craft.CRAFT_PROMPT_VERSION;
-  return match ? saved : null;
+function rankContext(opts, matrix) {
+  const outDir = path.resolve(opts.out);
+  const meta = readBatchMeta(outDir, ROOT_DIR);
+  if (!meta.batchId) throw newBatch();
+  if (meta.batch?.inputs && meta.batch.inputs.candidateMatrix !== candidateMatrixHash(matrix)) {
+    throw new Error("candidate matrix differs from the recorded batch; only judges and scenario selection may change");
+  }
+  const scenarios = loadScenarios(CRAFT_SCENARIO_DIR, opts.scenarios || matrix.scenarios?.join(","), { unknownLabel: "craft scenario" });
+  const allRuns = loadRuns(outDir, scenarios, meta);
+  const okRuns = allRuns.filter((r) => r.status === "ok");
+  const invalid = allRuns.filter((r) => r.status !== "ok");
+  const identities = matrix.configs.flatMap((c) => [c.agent, c.model, c.model?.split("[")[0]]);
+  const kitTerms = meta.batch?.kitTerms || collectKitTerms(matrix);
+  const judgeEnvs = new Map(matrix.judges.map((j) => [j, launchEnv(j)]));
+  const allowLegacyNoHash = !meta.batch?.inputs;
+  return { outDir, meta, scenarios, okRuns, invalid, identities, kitTerms, judgeEnvs, allowLegacyNoHash };
 }
 
 async function commandRank(opts, matrix) {
-  const outDir = path.resolve(opts.out);
-  const scenarios = loadCraftScenarios(opts.scenarios || matrix.scenarios?.join(","));
-  const okRuns = loadRuns(outDir, scenarios).filter((r) => r.status === "ok");
-  const identities = matrix.configs.flatMap((c) => [c.agent, c.model, c.model?.split("[")[0]]);
+  const { outDir, meta, scenarios, okRuns, identities, kitTerms, judgeEnvs } = rankContext(opts, matrix);
   const rankDir = path.join(outDir, "rank");
   const bundleDir = path.join(outDir, "bundles");
 
@@ -217,14 +190,18 @@ async function commandRank(opts, matrix) {
     const scoped = okRuns.filter((r) => r.scenario === scenario.id);
     for (const pair of craft.selectPairs(scoped, opts.pairs)) {
       const showFinal = Boolean(scenario.showFinal);
-      const promptAB = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.left, candidateB: pair.right, identities, showFinal });
-      const promptBA = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.right, candidateB: pair.left, identities, showFinal });
+      const promptAB = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.left, candidateB: pair.right, identities, kitTerms, showFinal });
+      const promptBA = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.right, candidateB: pair.left, identities, kitTerms, showFinal });
       bundles.push({ file: path.join(bundleDir, `${scenario.id}__${pair.pairId}.md`), content: `${promptAB}\n` });
       for (const judge of matrix.judges) {
         const jLabel = configLabel(judge);
+        const providerEnv = judgeEnvs.get(judge);
         for (const [order, prompt] of [["ab", promptAB], ["ba", promptBA]]) {
           const file = path.join(rankDir, `${scenario.id}__${pair.pairId}__${order}__${slug(jLabel)}.json`);
-          if (!validRankCache(file, pair, order, jLabel)) jobs.push({ scenario, pair, order, prompt, judge, jLabel, file });
+          const packet = rankPacket({ batchId: meta.batchId, scenario, pair, order, judge, providerEnv, prompt });
+          if (!currentRankVerdict(file, { pair, order, judgeLabel: jLabel, expectedInputHash: packet.inputHash })) {
+            jobs.push({ scenario, pair, order, prompt, inputHash: packet.inputHash, judge, jLabel, file });
+          }
         }
       }
     }
@@ -235,9 +212,8 @@ async function commandRank(opts, matrix) {
   fs.mkdirSync(bundleDir, { recursive: true });
   for (const b of bundles) fs.writeFileSync(b.file, b.content);
   const baseDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "tea-craft-rank-"));
-  const judgeEnvs = new Map(matrix.judges.map((j) => [j, launchEnv(j)]));
   try {
-    await pool(jobs, opts.parallel, async ({ scenario, pair, order, prompt, judge, jLabel, file }) => {
+    await pool(jobs, opts.parallel, async ({ scenario, pair, order, prompt, inputHash, judge, jLabel, file }) => {
       const ws = prepareCandidate({ projectName: "craft-judge", agent: judge.agent, kit: null, baseDir });
       const tp = file.replace(/\.json$/, ".ndjson");
       try {
@@ -247,7 +223,7 @@ async function commandRank(opts, matrix) {
         const verdict = craft.parsePairwiseOutput(parsed.finalText);
         writeJson(file, {
           scenario: scenario.id, pairId: pair.pairId, relation: pair.relation, order, judge: jLabel,
-          promptVersion: craft.CRAFT_PROMPT_VERSION, leftId: pair.left.id, rightId: pair.right.id,
+          promptVersion: craft.CRAFT_PROMPT_VERSION, inputHash, leftId: pair.left.id, rightId: pair.right.id,
           durationMs: res.durationMs, ...verdict,
         });
         process.stdout.write(`ranked ${path.basename(file)} -> ${verdict.winner}\n`);
@@ -264,20 +240,22 @@ async function commandRank(opts, matrix) {
 }
 
 function commandReport(opts, matrix) {
-  const outDir = path.resolve(opts.out);
-  const scenarios = loadCraftScenarios(opts.scenarios || matrix.scenarios?.join(","));
-  const allRuns = loadRuns(outDir, scenarios);
-  const okRuns = allRuns.filter((r) => r.status === "ok");
-  const invalid = allRuns.filter((r) => r.status !== "ok");
+  const { outDir, meta, scenarios, okRuns, invalid, identities, kitTerms, judgeEnvs, allowLegacyNoHash } = rankContext(opts, matrix);
   const rankDir = path.join(outDir, "rank");
   const reconciled = [];
   for (const scenario of scenarios) {
     const scoped = okRuns.filter((r) => r.scenario === scenario.id);
+    const showFinal = Boolean(scenario.showFinal);
     for (const pair of craft.selectPairs(scoped, opts.pairs)) {
+      const promptAB = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.left, candidateB: pair.right, identities, kitTerms, showFinal });
+      const promptBA = craft.buildPairwisePrompt({ userPrompt: scenario.prompt, rubric: scenario.rubric, candidateA: pair.right, candidateB: pair.left, identities, kitTerms, showFinal });
       for (const judge of matrix.judges) {
         const jLabel = configLabel(judge);
-        const ab = validRankCache(path.join(rankDir, `${scenario.id}__${pair.pairId}__ab__${slug(jLabel)}.json`), pair, "ab", jLabel);
-        const ba = validRankCache(path.join(rankDir, `${scenario.id}__${pair.pairId}__ba__${slug(jLabel)}.json`), pair, "ba", jLabel);
+        const providerEnv = judgeEnvs.get(judge);
+        const abPacket = rankPacket({ batchId: meta.batchId, scenario, pair, order: "ab", judge, providerEnv, prompt: promptAB });
+        const baPacket = rankPacket({ batchId: meta.batchId, scenario, pair, order: "ba", judge, providerEnv, prompt: promptBA });
+        const ab = currentRankVerdict(path.join(rankDir, `${scenario.id}__${pair.pairId}__ab__${slug(jLabel)}.json`), { pair, order: "ab", judgeLabel: jLabel, expectedInputHash: abPacket.inputHash, allowLegacyNoHash });
+        const ba = currentRankVerdict(path.join(rankDir, `${scenario.id}__${pair.pairId}__ba__${slug(jLabel)}.json`), { pair, order: "ba", judgeLabel: jLabel, expectedInputHash: baPacket.inputHash, allowLegacyNoHash });
         if (!ab || !ba) continue;
         const verdict = craft.reconcileSwap(ab, ba);
         reconciled.push({ scenario: scenario.id, pairId: pair.pairId, relation: pair.relation, left: pair.left, right: pair.right, judge: jLabel, verdict });

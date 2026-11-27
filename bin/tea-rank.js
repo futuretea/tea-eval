@@ -1,23 +1,28 @@
 #!/usr/bin/env node
 
-// Practical unified model leaderboard CLI (60% skills + 40% bare, Hard Gates + 5D radar).
+// Practical unified model leaderboard CLI (60% kit + 40% bare, Hard Gates + 5D radar).
 
 "use strict";
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { loadScenarioKinds } = require("../lib/batch");
 const lb = require("../lib/leaderboard");
+
+const ROOT_DIR = path.resolve(__dirname, "..");
+const CRAFT_SCENARIO_DIR = path.join(ROOT_DIR, "craft", "scenarios");
 
 const HELP = `Usage: node bin/tea-rank.js --config <manifest.json> [--out <report.md>]
 
 Manifest JSON fields:
   models:     ["configLabel", ...]
+  kitVariant: "skills"                        # optional; auto-detected when single non-bare variant exists
   core:       ["results/<dir>", ...]          # 7-scenario tea-eval batches
   initiative: ["results/<dir>", ...]          # initiative tea-eval batches
-  craft:      ["results/<dir>", ...]          # craft A/B tea-craft batches
-  reviewFix:  ["results/<dir>", ...]          # collab-review-fix batches
-  clarify:    ["results/<dir>", ...]          # collab-clarify-* batches
-  hardDebug:  ["results/<dir>", ...]          # optional hard-debug-* batches
+  craft:      ["results/<dir>", ...]          # craft A/B tea-craft batches (kind: craft)
+  reviewFix:  ["results/<dir>", ...]          # collab-review-fix batches (kind: collab-fix)
+  clarify:    ["results/<dir>", ...]          # collab-clarify-* batches (kind: collab-clarify)
+  hardDebug:  ["results/<dir>", ...]          # optional hard-debug-* batches (kind: hard-debug)
 `;
 
 function parseArgs(argv) {
@@ -44,15 +49,16 @@ function main() {
   const cfgPath = path.resolve(opts.config);
   const baseDir = path.dirname(cfgPath);
   const manifest = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  const scenarioKinds = loadScenarioKinds(CRAFT_SCENARIO_DIR);
   const data = {
     core: lb.mergeEvalBatches(resolveDirs(baseDir, manifest.core)),
     initiative: lb.mergeEvalBatches(resolveDirs(baseDir, manifest.initiative)),
-    craft: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.craft), ["craft-rule-pipeline", "craft-async-scheduler"]),
-    reviewFix: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.reviewFix), ["collab-review-fix"]),
-    clarify: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.clarify), ["collab-clarify-framing", "collab-clarify-migration", "collab-clarify-architecture"]),
-    hardDebug: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.hardDebug || []), ["hard-debug-ledger-race", "hard-debug-workflow-dag"]),
+    craft: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.craft), { kinds: ["craft"], scenarioKinds }),
+    reviewFix: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.reviewFix), { kinds: ["collab-fix"], scenarioKinds }),
+    clarify: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.clarify), { kinds: ["collab-clarify"], scenarioKinds }),
+    hardDebug: lb.mergeCraftBatches(resolveDirs(baseDir, manifest.hardDebug || []), { kinds: ["hard-debug"], scenarioKinds }),
   };
-  const board = lb.computeLeaderboard(manifest.models || [], data);
+  const board = lb.computeLeaderboard(manifest.models || [], data, { kitVariant: manifest.kitVariant });
   const md = lb.renderLeaderboard({ meta: { generated: new Date().toISOString() }, board });
   if (opts.out) {
     const outPath = path.resolve(opts.out);
