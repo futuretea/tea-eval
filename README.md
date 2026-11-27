@@ -21,7 +21,7 @@ Blind judges score each anonymized candidate (`X1..Xn`) from `0` to `3` (lower i
 
 ## Quick Start
 
-Prerequisites: Node.js `>= 20`, `git`, `acpx`, and authenticated CLI adapters for the agents listed in your matrix (e.g., `claude`, `codex`, `grok-build`).
+Prerequisites: Node.js `>= 20`, `git`, `acpx`, and authenticated CLI adapters for the agents listed in your matrix (e.g., `claude`, `codex`, `grok-build`, `agy`).
 
 ```bash
 # Run unit tests and fixture sanity checks (no network or model calls)
@@ -60,7 +60,7 @@ All relative paths inside a `variant` resolve relative to the matrix JSON file.
 }
 ```
 
-- `rules`: Optional path to global instructions (`CLAUDE.md` for Claude/Grok, `CODEX_HOME/AGENTS.md` for Codex).
+- `rules`: Optional path to global instructions (`CLAUDE.md` for Claude/Grok, `CODEX_HOME/AGENTS.md` for Codex, `<geminiDir>/config/AGENTS.md` for `agy`).
 - `skills`: Optional directory of skill folders (`<skill>/SKILL.md`).
 - `claudeAgents` (alias `agents`): Optional directory copied to `<cwd>/.claude/agents`.
 - `codexAgents`: Optional directory copied to `<CODEX_HOME>/agents`.
@@ -99,6 +99,28 @@ Local comparison matrices can be saved as `*.local.json` (git-ignored) to benchm
 - `matrices/bare-ranking.json` — 7 ranking scenarios, `bare` only.
 - `matrices/tune.json` — 12 tuning scenarios (5 runs each) for inspecting diffs and calibrating rules.
 - `matrices/holdout.json` — 10 held-out scenarios (5 runs each) for unbiased validation after rule edits.
+
+## Additional CLIs: `tea-craft` and `tea-rank`
+
+### `tea-craft` (A/B Position-Swapped Blind Ranking)
+
+Runs engineering craft, review-fix, clarification framing, and hard multi-file debugging scenarios under `craft/scenarios/` (`kind`: `craft`, `collab-fix`, `collab-clarify`, `hard-debug`) and ranks anonymized candidate pairs across swapped `A/B` and `B/A` judge passes:
+
+```bash
+node bin/tea-craft.js run --matrix <matrix.json> --out results/craft-batch
+node bin/tea-craft.js rank --out results/craft-batch [--pairs structured|all]
+node bin/tea-craft.js report --out results/craft-batch
+```
+
+### `tea-rank` (Unified Practical Leaderboard)
+
+Combines validated `tea-eval` (`core`, `initiative`) and `tea-craft` (`craft`, `reviewFix`, `clarify`, `hardDebug`) result directories into a unified `60% kit + 40% bare` leaderboard with Hard Gates and 5-dimension radar breakdown:
+
+```bash
+node bin/tea-rank.js --config <manifest.json> [--out results/leaderboard.md]
+```
+
+Manifest JSON accepts `models`, optional `kitVariant` (auto-detected when a single non-`bare` variant is present), and result directory lists for `core`, `initiative`, `craft`, `reviewFix`, `clarify`, and `hardDebug`.
 
 ## License
 

@@ -9,6 +9,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const craft = require("../lib/craft");
+const batch = require("../lib/batch");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const CRAFT_SCENARIO_DIR = path.join(ROOT_DIR, "craft", "scenarios");
@@ -211,7 +212,7 @@ test("buildPairwisePrompt redacts kitTerms without corrupting unrelated words", 
   assert.match(prompt, /Question about debug\.js\?/);
 });
 
-test("tea-craft enforces batch input immutability, persists scenario.kind, and invalidates rank cache on diff edits", (t) => {
+test("tea-craft enforces batch input immutability, persists scenario.kind, and invalidates rank cache on diff/rubric edits", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tea-craft-batch-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const out = path.join(root, "result");
@@ -222,7 +223,7 @@ test("tea-craft enforces batch input immutability, persists scenario.kind, and i
   fs.writeFileSync(path.join(kitDir, "skills", "using-craft-kit", "SKILL.md"), "---\nname: using-craft-kit\n---\n");
 
   const matrix = path.join(root, "matrix.json");
-  fs.writeFileSync(matrix, JSON.stringify({
+  const baseMatrix = {
     timeoutSec: 20,
     scenarios: ["collab-clarify-framing"],
     configs: [{ agent: "claude", model: "candidate" }],
@@ -231,7 +232,8 @@ test("tea-craft enforces batch input immutability, persists scenario.kind, and i
       { name: "sample", rules: "sample-kit/AGENTS.md", skills: "sample-kit/skills" },
     ],
     judges: [{ agent: "claude", model: "grader" }],
-  }, null, 2));
+  };
+  fs.writeFileSync(matrix, JSON.stringify(baseMatrix, null, 2));
 
   const acpx = path.join(root, "acpx");
   fs.writeFileSync(
@@ -252,65 +254,121 @@ console.log(JSON.stringify({result:{stopReason:'end_turn'}}));
 
   const env = { ...process.env, PATH: `${root}:${process.env.PATH}` };
   const exec = (cmd, ...args) => spawnSync(process.execPath, [CRAFT_CLI, cmd, "--matrix", matrix, "--out", out, ...args], { encoding: "utf8", env, timeout: 30000 });
+  let runIds = [];
 
-  const run1 = exec("run");
-  assert.equal(run1.status, 0, run1.stderr);
+  await t.test("run persists batch inputs, kitTerms, real scenario.kind, and blocks modified resume", () => {
+    const run1 = exec("run");
+    assert.equal(run1.status, 0, run1.stderr);
+    const savedBatch = JSON.parse(fs.readFileSync(path.join(out, "batch.json"), "utf8"));
+    assert.ok(savedBatch.inputs, "batch.json must record inputs hash");
+    assert.ok(Array.isArray(savedBatch.kitTerms) && savedBatch.kitTerms.includes("using-craft-kit"));
+    runIds = fs.readdirSync(path.join(out, "runs")).sort();
+    assert.equal(runIds.length, 2);
+    for (const id of runIds) {
+      const rec = JSON.parse(fs.readFileSync(path.join(out, "runs", id, "record.json"), "utf8"));
+      assert.equal(rec.status, "ok");
+      assert.equal(rec.kind, "collab-clarify");
+    }
+    const resumeOk = exec("run", "--dry-run");
+    assert.equal(resumeOk.status, 0, resumeOk.stderr);
+    assert.match(resumeOk.stdout, /craft sessions: 0/);
 
-  // Batch inputs and kitTerms persisted; real scenario.kind persisted (not hardcoded "craft").
-  const batch = JSON.parse(fs.readFileSync(path.join(out, "batch.json"), "utf8"));
-  assert.ok(batch.inputs, "batch.json must record inputs hash");
-  assert.ok(Array.isArray(batch.kitTerms) && batch.kitTerms.includes("using-craft-kit"));
-  const runIds = fs.readdirSync(path.join(out, "runs")).sort();
-  assert.equal(runIds.length, 2);
-  for (const id of runIds) {
-    const rec = JSON.parse(fs.readFileSync(path.join(out, "runs", id, "record.json"), "utf8"));
-    assert.equal(rec.status, "ok");
-    assert.equal(rec.kind, "collab-clarify");
-  }
+    fs.appendFileSync(rules, "v2 change\n");
+    const resumeChanged = exec("run", "--dry-run");
+    assert.notEqual(resumeChanged.status, 0, resumeChanged.stdout);
+    assert.match(resumeChanged.stderr, /new.*--out/i);
+  });
 
-  // Positive resume: unchanged inputs produce 0 sessions to run.
-  const resumeOk = exec("run", "--dry-run");
-  assert.equal(resumeOk.status, 0, resumeOk.stderr);
-  assert.match(resumeOk.stdout, /craft sessions: 0/);
+  await t.test("rank validates candidateMatrix/batch scenarios, redacts kitTerms, and caches inputHash verdicts", () => {
+    const changedMatrix = path.join(root, "matrix-changed.json");
+    fs.writeFileSync(changedMatrix, JSON.stringify({ ...baseMatrix, timeoutSec: 99 }, null, 2));
+    const badMatrix = spawnSync(process.execPath, [CRAFT_CLI, "rank", "--matrix", changedMatrix, "--out", out, "--dry-run"], { encoding: "utf8", env, timeout: 10000 });
+    assert.notEqual(badMatrix.status, 0);
+    assert.match(badMatrix.stderr, /candidate matrix differs/i);
 
-  // Negative resume: editing kit rules must refuse reusing the same --out.
-  fs.appendFileSync(rules, "v2 change\n");
-  const resumeChanged = exec("run", "--dry-run");
-  assert.notEqual(resumeChanged.status, 0, resumeChanged.stdout);
-  assert.match(resumeChanged.stderr, /new.*--out/i);
+    const badScenario = exec("rank", "--scenarios", "craft-rule-pipeline", "--dry-run");
+    assert.notEqual(badScenario.status, 0);
+    assert.match(badScenario.stderr, /not in batch/i);
 
-  // Rank runs 2 sessions (ab/ba), redacts kitTerms in bundles, writes inputHash, and caches cleanly.
-  const rank1 = exec("rank");
-  assert.equal(rank1.status, 0, rank1.stderr);
-  assert.match(rank1.stdout, /pairwise judge sessions: 2/);
-  const bundleFiles = fs.readdirSync(path.join(out, "bundles"));
-  assert.equal(bundleFiles.length, 1);
-  const bundleText = fs.readFileSync(path.join(out, "bundles", bundleFiles[0]), "utf8");
-  assert.doesNotMatch(bundleText, /using-craft-kit/);
-  assert.match(bundleText, /\[skill\]/);
-  const rankFiles = fs.readdirSync(path.join(out, "rank")).filter((f) => f.endsWith(".json"));
-  assert.equal(rankFiles.length, 2);
-  for (const f of rankFiles) {
-    const saved = JSON.parse(fs.readFileSync(path.join(out, "rank", f), "utf8"));
-    assert.ok(typeof saved.inputHash === "string" && saved.inputHash.length > 0);
-  }
-  const rankCached = exec("rank", "--dry-run");
-  assert.equal(rankCached.status, 0, rankCached.stderr);
-  assert.match(rankCached.stdout, /pairwise judge sessions: 0/);
+    const rank1 = exec("rank");
+    assert.equal(rank1.status, 0, rank1.stderr);
+    assert.match(rank1.stdout, /pairwise judge sessions: 2/);
+    const bundleFiles = fs.readdirSync(path.join(out, "bundles"));
+    assert.equal(bundleFiles.length, 1);
+    const bundleText = fs.readFileSync(path.join(out, "bundles", bundleFiles[0]), "utf8");
+    assert.doesNotMatch(bundleText, /using-craft-kit/);
+    assert.match(bundleText, /\[skill\]/);
+    const rankFiles = fs.readdirSync(path.join(out, "rank")).filter((f) => f.endsWith(".json"));
+    assert.equal(rankFiles.length, 2);
+    for (const f of rankFiles) {
+      const saved = JSON.parse(fs.readFileSync(path.join(out, "rank", f), "utf8"));
+      assert.ok(typeof saved.inputHash === "string" && saved.inputHash.length > 0);
+    }
+    const rankCached = exec("rank", "--dry-run");
+    assert.equal(rankCached.status, 0, rankCached.stderr);
+    assert.match(rankCached.stdout, /pairwise judge sessions: 0/);
+  });
 
-  // Modern hashed batch report admits valid inputHash verdicts.
-  const reportFresh = exec("report");
-  assert.equal(reportFresh.status, 0, reportFresh.stderr);
-  const mdFresh = fs.readFileSync(path.join(out, "report.md"), "utf8");
-  assert.match(mdFresh, /overall position-swap consistency: (?:0%|100%)/);
-  assert.match(mdFresh, /collab-clarify-framing/);
+  await t.test("report admits valid hashed verdicts and invalidates cache on diff.patch or rubric changes", () => {
+    const reportFresh = exec("report");
+    assert.equal(reportFresh.status, 0, reportFresh.stderr);
+    const mdFresh = fs.readFileSync(path.join(out, "report.md"), "utf8");
+    assert.match(mdFresh, /overall position-swap consistency: 0%/);
+    assert.match(mdFresh, /collab-clarify-framing/);
 
-  // Dependency-state change: mutating a candidate's diff.patch must invalidate cached rank verdicts in both rank and report.
-  fs.appendFileSync(path.join(out, "runs", runIds[0], "diff.patch"), "+// mutated diff\n");
-  const rankInvalidated = exec("rank", "--dry-run");
-  assert.equal(rankInvalidated.status, 0, rankInvalidated.stderr);
-  assert.match(rankInvalidated.stdout, /pairwise judge sessions: 2/);
-  const reportStale = exec("report");
-  assert.equal(reportStale.status, 0, reportStale.stderr);
-  assert.match(fs.readFileSync(path.join(out, "report.md"), "utf8"), /overall position-swap consistency: -/);
+    // Single-variable rubric-change cache invalidation check with positive control.
+    const sampleRankFile = path.join(out, "rank", fs.readdirSync(path.join(out, "rank")).find((f) => f.endsWith(".json")));
+    const sampleRank = JSON.parse(fs.readFileSync(sampleRankFile, "utf8"));
+    const pair = { left: { id: sampleRank.leftId, patch: "p-left", finalText: "f-left" }, right: { id: sampleRank.rightId, patch: "p-right", finalText: "f-right" } };
+    const baseArgs = {
+      batchId: "batch-rubric-check",
+      scenario: { id: sampleRank.scenario, prompt: "same prompt", rubric: "rubric v1", showFinal: true },
+      pair,
+      order: sampleRank.order,
+      judge: baseMatrix.judges[0],
+      providerEnv: { PATH: "/bin" },
+      prompt: "same rendered pairwise prompt",
+    };
+    const basePacket = batch.rankPacket(baseArgs);
+    const rubricChangedPacket = batch.rankPacket({ ...baseArgs, scenario: { ...baseArgs.scenario, rubric: "rubric v2" } });
+    assert.notEqual(basePacket.inputHash, rubricChangedPacket.inputHash);
+    const rubricRankFile = path.join(root, "rubric-check-rank.json");
+    fs.writeFileSync(rubricRankFile, JSON.stringify({ ...sampleRank, inputHash: basePacket.inputHash }));
+    assert.ok(batch.currentRankVerdict(rubricRankFile, { pair, order: sampleRank.order, judgeLabel: sampleRank.judge, expectedInputHash: basePacket.inputHash }));
+    assert.equal(batch.currentRankVerdict(rubricRankFile, { pair, order: sampleRank.order, judgeLabel: sampleRank.judge, expectedInputHash: rubricChangedPacket.inputHash }), null);
+
+    fs.appendFileSync(path.join(out, "runs", runIds[0], "diff.patch"), "+// mutated diff\n");
+    const rankInvalidated = exec("rank", "--dry-run");
+    assert.equal(rankInvalidated.status, 0, rankInvalidated.stderr);
+    assert.match(rankInvalidated.stdout, /pairwise judge sessions: 2/);
+    const reportStale = exec("report");
+    assert.equal(reportStale.status, 0, reportStale.stderr);
+    assert.match(fs.readFileSync(path.join(out, "report.md"), "utf8"), /overall position-swap consistency: -/);
+  });
+
+  await t.test("tea-craft run marks host-path leaks in transcript as invalid", () => {
+    const leakOut = path.join(root, "result-leak");
+    const realKit = fs.realpathSync(kitDir);
+    fs.writeFileSync(
+      acpx,
+      fs.readFileSync(acpx, "utf8").replace(
+        "let text = 'Need clarification on using-craft-kit boundary.';",
+        `let text = 'leaked ${realKit}/skills/using-craft-kit/SKILL.md';`,
+      ),
+      { mode: 0o755 },
+    );
+    const leakRun = spawnSync(
+      process.execPath,
+      [CRAFT_CLI, "run", "--matrix", matrix, "--out", leakOut],
+      { encoding: "utf8", env, timeout: 30000 },
+    );
+    assert.equal(leakRun.status, 0, leakRun.stderr);
+    const leakedIds = fs.readdirSync(path.join(leakOut, "runs"));
+    assert.equal(leakedIds.length, 2);
+    for (const id of leakedIds) {
+      const rec = JSON.parse(fs.readFileSync(path.join(leakOut, "runs", id, "record.json"), "utf8"));
+      assert.equal(rec.status, "invalid");
+      assert.match(rec.reason, /host path in transcript/);
+    }
+  });
 });

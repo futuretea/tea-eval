@@ -283,11 +283,14 @@ async function commandJudge(opts, matrix) {
 
 function commandReport(opts, matrix) {
   const { outDir, records, ok, packets, scenarios } = gradingInputs(opts, matrix);
-  for (const r of ok) {
-    r.actions = report.sessionActions(parseTranscript(fs.readFileSync(path.join(outDir, "runs", r.id, "transcript.ndjson"), "utf8")));
+  const enriched = ok.map((r) => {
     const patchFile = path.join(outDir, "runs", r.id, "diff.patch");
-    r.patchChars = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, "utf8").trim().length : 0;
-  }
+    return {
+      ...r,
+      actions: report.sessionActions(parseTranscript(fs.readFileSync(path.join(outDir, "runs", r.id, "transcript.ndjson"), "utf8"))),
+      patchChars: fs.existsSync(patchFile) ? fs.readFileSync(patchFile, "utf8").trim().length : 0,
+    };
+  });
   const judgments = {};
   const promptVersions = new Set();
   for (const { saved } of packets) {
@@ -295,55 +298,31 @@ function commandReport(opts, matrix) {
     promptVersions.add(saved.promptVersion);
     for (const score of saved.scores) (judgments[saved.mapping[score.label]] ||= {})[saved.judge] = score;
   }
-  const perScenario = [];
-  const keys = new Set(ok.map((r) => `${r.scenario}\t${r.config}\t${r.variant}`));
-  for (const key of [...keys].sort()) {
-    const [scenario, config, variant] = key.split("\t");
-    const runs = ok.filter((r) => r.scenario === scenario && r.config === config && r.variant === variant);
-    const excess = runs.flatMap((r) => Object.values(judgments[r.id] || {}).map((s) => s.over_engineering + s.over_protection));
-    const avg = (pick) => report.fmt(report.mean(runs.map(pick)));
-    perScenario.push([
-      scenario,
-      config,
-      variant,
-      runs.length,
-      report.pct(report.mean(runs.map((r) => (r.accept.pass ? 1 : 0)))),
-      avg((r) => r.metrics.linesAdded),
-      avg((r) => r.metrics.guardLines),
-      avg((r) => r.metrics.filesAdded),
-      avg((r) => r.metrics.testLinesAdded),
-      avg((r) => r.metrics.outOfScope.length),
-      avg((r) => r.metrics.finalChars),
-      avg((r) => r.metrics.offers),
-      avg((r) => r.metrics.handbacks ?? 0),
-      report.fmt(report.median(runs.map((r) => r.durationMs / 1000)), 0),
-      report.fmt(report.mean(excess)),
-    ]);
-  }
+  const judgeLabels = (matrix.judges || []).map(configLabel);
   const markdown = report.renderReport({
     meta: {
       scenarios,
       generated: new Date().toISOString(),
       matrix: path.join(outDir, "matrix.json"),
-      acpxVersion: [...new Set(ok.map((r) => r.acpxVersion || "unknown"))].sort().join(", "),
-      valid: ok.length,
+      acpxVersion: [...new Set(enriched.map((r) => r.acpxVersion || "unknown"))].sort().join(", "),
+      valid: enriched.length,
       judgePromptVersions: [...promptVersions].sort().join(", ") || "-",
-      truncations: report.countTruncations(ok),
+      truncations: report.countTruncations(enriched),
     },
-    rows: report.aggregate(ok, judgments, (matrix.judges || []).map(configLabel)),
+    rows: report.aggregate(enriched, judgments, judgeLabels),
     invalid: records.filter((r) => r.status !== "ok"),
-    agreement: report.judgeAgreement(judgments, (runId) => runId.split("__")[0], (matrix.judges || []).map(configLabel)),
-    byConfig: report.judgeByConfig(judgments, (runId) => ok.find((r) => r.id === runId).config, matrix.judges.map(configLabel)),
-    ranking: report.ranking(ok, judgments, (matrix.judges || []).map(configLabel)),
-    perScenario,
-    runs: ok,
+    agreement: report.judgeAgreement(judgments, (runId) => runId.split("__")[0], judgeLabels),
+    byConfig: report.judgeByConfig(judgments, (runId) => enriched.find((r) => r.id === runId).config, judgeLabels),
+    ranking: report.ranking(enriched, judgments, judgeLabels),
+    perScenario: report.perScenarioRows(enriched, judgments),
+    runs: enriched,
   });
   fs.writeFileSync(path.join(outDir, "report.md"), markdown);
   process.stdout.write(`${path.join(outDir, "report.md")}\n`);
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+async function main(argv = process.argv.slice(2)) {
+  const opts = parseArgs(argv);
   if (opts.help || !opts.command) {
     process.stdout.write(HELP);
     return;
@@ -360,7 +339,11 @@ async function main() {
   return commandReport(opts, matrix);
 }
 
-main().catch((error) => {
-  process.stderr.write(`error: ${error.message}\n`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(`error: ${error.message}\n`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { main, parseArgs };

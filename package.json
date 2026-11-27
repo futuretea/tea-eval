@@ -4,7 +4,9 @@
   "description": "Blind model tendency evaluation harness for coding agents, rules, and skill kits.",
   "license": "MIT",
   "bin": {
-    "tea-eval": "./bin/tea-eval.js"
+    "tea-eval": "./bin/tea-eval.js",
+    "tea-craft": "./bin/tea-craft.js",
+    "tea-rank": "./bin/tea-rank.js"
   },
   "scripts": {
     "test": "node --test test/*.test.js",

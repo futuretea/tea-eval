@@ -40,8 +40,8 @@ function resolveDirs(baseDir, list = []) {
   return list.map((p) => path.resolve(baseDir, p));
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
+function main(argv = process.argv.slice(2)) {
+  const opts = parseArgs(argv);
   if (opts.help || !opts.config) {
     process.stdout.write(HELP);
     return;
@@ -70,9 +70,13 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (err) {
-  process.stderr.write(`error: ${err.message}\n`);
-  process.exitCode = 1;
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    process.stderr.write(`error: ${err.message}\n`);
+    process.exitCode = 1;
+  }
 }
+
+module.exports = { main, parseArgs };

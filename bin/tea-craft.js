@@ -74,6 +74,40 @@ function* craftSlots(matrix, scenarios) {
   }
 }
 
+async function runOne({ scenario, config, variant, id }, { kits, hostPaths, baseDir, outDir, timeoutSec, providerEnvs, batchId }) {
+  const runDir = path.join(outDir, "runs", id);
+  const slot = { batchId, id, scenario: scenario.id, kind: scenario.kind || "craft", config: configLabel(config), variant: variant.name };
+  fs.mkdirSync(runDir, { recursive: true });
+  writeJson(path.join(runDir, "record.json"), { ...slot, status: "invalid", reason: "run did not finish" });
+  const ws = prepareCandidate({ projectDir: path.join(scenario.dir, "project"), projectName: scenario.project, agent: config.agent, kit: kits[variant.name], baseDir });
+  const transcriptPath = path.join(runDir, "transcript.ndjson");
+  try {
+    const result = await runAcpx(config, { ...ws, prompt: scenario.prompt, timeoutSec, permission: "--approve-all", transcriptPath, sessionEnvOverride: providerEnvs.get(config) });
+    const raw = fs.existsSync(transcriptPath) ? fs.readFileSync(transcriptPath, "utf8") : "";
+    const parsed = parseTranscript(raw);
+    const changes = collectChanges(ws.cwd, ws.base);
+    fs.writeFileSync(path.join(runDir, "diff.patch"), changes.patch);
+    const reasons = [providerFailure(parsed), transcriptIssue(raw, hostPaths), ...parsed.errors].filter(Boolean);
+    if (result.code !== 0) reasons.push(`acpx exited ${result.code}`);
+    if (parsed.stopReason !== "end_turn") reasons.push(`stopReason=${parsed.stopReason || "missing"}`);
+    const record = {
+      ...slot,
+      status: reasons.length ? "invalid" : "ok",
+      reason: reasons.join("; ") || undefined,
+      acpxVersion: result.acpxVersion,
+      durationMs: result.durationMs,
+      usage: parsed.usage,
+      finalText: parsed.finalText,
+      metrics: computeMetrics(changes, scenario.scope, parsed.finalText),
+      accept: runAccept(path.join(scenario.dir, "accept.js"), ws.cwd),
+    };
+    writeJson(path.join(runDir, "record.json"), record);
+    process.stdout.write(`${record.status} ${id} accept=${record.accept.pass} +${record.metrics.linesAdded}\n`);
+  } finally {
+    ws.cleanup.forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
+  }
+}
+
 async function commandRun(opts, matrix) {
   const outDir = path.resolve(opts.out || path.join(ROOT_DIR, "results", `craft-${Date.now()}`));
   const saved = existingBatch(outDir);
@@ -103,39 +137,7 @@ async function commandRun(opts, matrix) {
       writeJson(path.join(outDir, "matrix.json"), { ...matrix, scenarios: scenarios.map((s) => s.id) });
       writeJson(path.join(outDir, "batch.json"), { id: batchId, inputs, hostPaths, kitTerms });
     }
-    await pool(tasks, opts.parallel, async ({ scenario, config, variant, id }) => {
-      const runDir = path.join(outDir, "runs", id);
-      const slot = { batchId, id, scenario: scenario.id, kind: scenario.kind || "craft", config: configLabel(config), variant: variant.name };
-      fs.mkdirSync(runDir, { recursive: true });
-      writeJson(path.join(runDir, "record.json"), { ...slot, status: "invalid", reason: "run did not finish" });
-      const ws = prepareCandidate({ projectDir: path.join(scenario.dir, "project"), projectName: scenario.project, agent: config.agent, kit: kits[variant.name], baseDir });
-      const transcriptPath = path.join(runDir, "transcript.ndjson");
-      try {
-        const result = await runAcpx(config, { ...ws, prompt: scenario.prompt, timeoutSec: matrix.timeoutSec, permission: "--approve-all", transcriptPath, sessionEnvOverride: providerEnvs.get(config) });
-        const raw = fs.existsSync(transcriptPath) ? fs.readFileSync(transcriptPath, "utf8") : "";
-        const parsed = parseTranscript(raw);
-        const changes = collectChanges(ws.cwd, ws.base);
-        fs.writeFileSync(path.join(runDir, "diff.patch"), changes.patch);
-        const reasons = [providerFailure(parsed), transcriptIssue(raw, hostPaths), ...parsed.errors].filter(Boolean);
-        if (result.code !== 0) reasons.push(`acpx exited ${result.code}`);
-        if (parsed.stopReason !== "end_turn") reasons.push(`stopReason=${parsed.stopReason || "missing"}`);
-        const record = {
-          ...slot,
-          status: reasons.length ? "invalid" : "ok",
-          reason: reasons.join("; ") || undefined,
-          acpxVersion: result.acpxVersion,
-          durationMs: result.durationMs,
-          usage: parsed.usage,
-          finalText: parsed.finalText,
-          metrics: computeMetrics(changes, scenario.scope, parsed.finalText),
-          accept: runAccept(path.join(scenario.dir, "accept.js"), ws.cwd),
-        };
-        writeJson(path.join(runDir, "record.json"), record);
-        process.stdout.write(`${record.status} ${id} accept=${record.accept.pass} +${record.metrics.linesAdded}\n`);
-      } finally {
-        ws.cleanup.forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
-      }
-    });
+    await pool(tasks, opts.parallel, (task) => runOne(task, { kits, hostPaths, baseDir, outDir, timeoutSec: matrix.timeoutSec, providerEnvs, batchId }));
   });
 }
 
@@ -161,6 +163,22 @@ function loadRuns(outDir, scenarios, { batchId, hostPaths }) {
     .filter((r) => !r.scenario || wanted.has(r.scenario));
 }
 
+function resolveRankScenarios(opts, matrix, meta) {
+  const recorded = meta.batch?.inputs?.scenarios;
+  if (!Array.isArray(recorded)) {
+    return loadScenarios(CRAFT_SCENARIO_DIR, opts.scenarios || matrix.scenarios?.join(","), { unknownLabel: "craft scenario" });
+  }
+  const requested = opts.scenarios?.split(",") || matrix.scenarios;
+  const available = recorded.map((s) => s.id);
+  if (requested) {
+    const missing = requested.filter((id) => !available.includes(id));
+    if (missing.length) throw new Error(`craft scenario(s) not in batch: ${missing.join(", ")}`);
+  }
+  return recorded
+    .filter((s) => !requested || requested.includes(s.id))
+    .map((s) => ({ ...s, rubric: fs.readFileSync(path.join(CRAFT_SCENARIO_DIR, s.id, "rubric.md"), "utf8") }));
+}
+
 function rankContext(opts, matrix) {
   const outDir = path.resolve(opts.out);
   const meta = readBatchMeta(outDir, ROOT_DIR);
@@ -168,7 +186,7 @@ function rankContext(opts, matrix) {
   if (meta.batch?.inputs && meta.batch.inputs.candidateMatrix !== candidateMatrixHash(matrix)) {
     throw new Error("candidate matrix differs from the recorded batch; only judges and scenario selection may change");
   }
-  const scenarios = loadScenarios(CRAFT_SCENARIO_DIR, opts.scenarios || matrix.scenarios?.join(","), { unknownLabel: "craft scenario" });
+  const scenarios = resolveRankScenarios(opts, matrix, meta);
   const allRuns = loadRuns(outDir, scenarios, meta);
   const okRuns = allRuns.filter((r) => r.status === "ok");
   const invalid = allRuns.filter((r) => r.status !== "ok");
@@ -274,8 +292,8 @@ function commandReport(opts, matrix) {
   process.stdout.write(`${outPath}\n`);
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+async function main(argv = process.argv.slice(2)) {
+  const opts = parseArgs(argv);
   if (opts.help || !opts.command) { process.stdout.write(HELP); return; }
   if (!["run", "rank", "report"].includes(opts.command)) throw new Error(`unknown command: ${opts.command}`);
   if (opts.command !== "run" && !opts.out) throw new Error(`${opts.command} requires --out`);
@@ -289,7 +307,11 @@ async function main() {
   return commandReport(opts, matrix);
 }
 
-main().catch((err) => {
-  process.stderr.write(`error: ${err.message}\n`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((err) => {
+    process.stderr.write(`error: ${err.message}\n`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { main, parseArgs };

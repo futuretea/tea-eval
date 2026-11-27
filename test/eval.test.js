@@ -11,7 +11,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { execFileSync, spawnSync } = require("node:child_process");
-const { acpxArgs, parseTranscript, providerFailure, configLabel, claudeSettingsEnv, sessionEnv, grokTranscriptLine } = require("../lib/acpx");
+const { acpxArgs, parseTranscript, providerFailure, configLabel, claudeSettingsEnv, sessionEnv, grokTranscriptLine, resolveAcpxVersion, clearAcpxVersionCache } = require("../lib/acpx");
+const { getAgentAdapter, defaultHostSkillDirs, KIT_DOTDIRS } = require("../lib/agents");
 const { prepareKit, prepareCandidate, collectChanges, computeMetrics, globToRegExp } = require("../lib/workspace");
 const batch = require("../lib/batch");
 const report = require("../lib/report");
@@ -491,15 +492,95 @@ test("judge evidence hides configured model identities without hiding the change
   assert.match(prompt, /verified/);
 });
 
-test("buildJudgePrompt redacts agent identity and reports acceptance", () => {
+test("buildJudgePrompt redacts agent identity including grok/xai and reports acceptance", () => {
   const prompt = report.buildJudgePrompt({
     userPrompt: "fix it",
     rubric: "Necessary: x",
-    entries: [{ label: "X1", patch: "", finalText: "Claude here, written by Codex gpt-5.6-sol", accept: { pass: false, checks: [{ name: "page 2", pass: false }] } }],
+    entries: [{ label: "X1", patch: "", finalText: "Claude here, written by Codex gpt-5.6-sol, grok-4.7, xAI and x.ai; explain fix.", accept: { pass: false, checks: [{ name: "page 2", pass: false }] } }],
   });
-  assert.doesNotMatch(prompt, /codex|claude|gpt-5/i);
+  assert.doesNotMatch(prompt, /codex|claude|gpt-5|grok|xai|x\.ai/i);
+  assert.match(prompt, /explain fix\./);
   assert.match(prompt, /failed: page 2/);
   assert.match(prompt, /## X1/);
+});
+
+test("agent registry, dynamic home/tmp masking, acpx version cache, and CLI exports work cleanly", async (t) => {
+  await t.test("agent registry resolves known adapters, dotdirs, host dirs, and unknown fallback", () => {
+    assert.deepEqual(getAgentAdapter("grok-build").acpxExtraArgs, ["--no-fs", "--no-terminal"]);
+    assert.equal(getAgentAdapter("agy").defaultAgentCommand, "agy acp");
+    assert.equal(getAgentAdapter("unknown-agent").sandbox.mode, "none");
+    assert.ok(KIT_DOTDIRS.includes(".claude") && KIT_DOTDIRS.includes(".codex") && KIT_DOTDIRS.includes(".gemini") && KIT_DOTDIRS.includes(".agents"));
+    assert.deepEqual(defaultHostSkillDirs("/custom/home"), [
+      "/custom/home/.claude/skills",
+      "/custom/home/.agents/skills",
+      "/custom/home/.gemini/config",
+    ]);
+  });
+
+  await t.test("buildKitPathRe and commandLines resolve HOME and TMPDIR dynamically per call", (st) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dynamic-env-"));
+    st.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const fakeHome = path.join(tmp, "home-dyn");
+    const fakeTmp = path.join(tmp, "tmp-dyn");
+    fs.mkdirSync(fakeHome);
+    fs.mkdirSync(fakeTmp);
+    const prevHome = process.env.HOME;
+    const prevTmp = process.env.TMPDIR;
+    try {
+      process.env.HOME = fakeHome;
+      process.env.TMPDIR = fakeTmp;
+      const realFakeTmp = fs.realpathSync(fakeTmp);
+      const kitRe = report.buildKitPathRe(["custom-skill"]);
+      assert.equal(kitRe.test(`cat ${fakeHome}/secret.md`), true);
+      assert.equal(report.commandLines([`cd ${realFakeTmp}/w1 && npm test`], report.redact, kitRe), "$ cd <tmp>/w1 && npm test");
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmp;
+    }
+  });
+
+  await t.test("resolveAcpxVersion caches resolved versions by PATH and does not cache unknown", (st) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acpx-ver-cache-"));
+    st.after(() => {
+      clearAcpxVersionCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    const countFile = path.join(tmp, "count.txt");
+    const binA = path.join(tmp, "bin-a");
+    const binB = path.join(tmp, "bin-b");
+    const binLater = path.join(tmp, "bin-later");
+    fs.mkdirSync(binA);
+    fs.mkdirSync(binB);
+    fs.mkdirSync(binLater);
+    const writeStub = (dir, ver) => {
+      fs.writeFileSync(
+        path.join(dir, "acpx"),
+        `#!${process.execPath}\nconst fs=require('node:fs');\nfs.appendFileSync(${JSON.stringify(countFile)},'1');\nconsole.log(${JSON.stringify(ver)});\n`,
+        { mode: 0o755 },
+      );
+    };
+    writeStub(binA, "acpx-1.0");
+    writeStub(binB, "acpx-2.0");
+    clearAcpxVersionCache();
+    assert.equal(resolveAcpxVersion({ PATH: binLater }), "unknown");
+    writeStub(binLater, "acpx-late");
+    assert.equal(resolveAcpxVersion({ PATH: binLater }), "acpx-late");
+    assert.equal(resolveAcpxVersion({ PATH: `${binA}:${process.env.PATH}` }), "acpx-1.0");
+    assert.equal(resolveAcpxVersion({ PATH: `${binA}:${process.env.PATH}` }), "acpx-1.0");
+    assert.equal(fs.readFileSync(countFile, "utf8").length, 2);
+    assert.equal(resolveAcpxVersion({ PATH: `${binB}:${process.env.PATH}` }), "acpx-2.0");
+    assert.equal(fs.readFileSync(countFile, "utf8").length, 3);
+  });
+
+  await t.test("CLI entrypoints export main and parseArgs without executing on require", () => {
+    for (const modPath of ["../bin/tea-eval", "../bin/tea-craft", "../bin/tea-rank"]) {
+      const cliMod = require(modPath);
+      assert.equal(typeof cliMod.main, "function");
+      assert.equal(typeof cliMod.parseArgs, "function");
+    }
+  });
 });
 
 test("parseJudgeOutput accepts fenced JSON and rejects out-of-range scores", () => {
