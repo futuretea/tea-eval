@@ -111,6 +111,19 @@ test("parseTranscript keeps the last message, tool calls, commands and usage", (
   assert.deepEqual(parsed.errors, []);
 });
 
+test("parseTranscript splits unnamed message chunks across tool calls except ask_question", () => {
+  const events = [
+    { params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "step 1 narration" } } } },
+    { params: { update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "edit_file" } } },
+    { params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "step 2 summary\n" } } } },
+    { params: { update: { sessionUpdate: "tool_call", toolCallId: "t2", name: "ask_question" } } },
+    { params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Q1: pick one" } } } },
+  ];
+  const parsed = parseTranscript(events.map((e) => JSON.stringify(e)).join("\n"));
+  assert.equal(parsed.finalText, "step 2 summary\nQ1: pick one");
+  assert.match(parsed.allText, /step 1 narration/);
+});
+
 test("grok transcripts omit authentication and private notifications but preserve config and usage", () => {
   const authIds = new Set();
   const filter = (event) => grokTranscriptLine(JSON.stringify(event), authIds);
@@ -836,6 +849,10 @@ test("CLI report computes trimmed patchChars, prints truncation header, and pass
   assert.match(md, /- judge input truncations: patch>12000: 1, finalText shown&clipped>1500: 1 \(raw finalText>1500: 1\)/);
   // Exact median of [10, 10, 50, 10] is 10s (row-median fallback [10, 30] would be 20s); mean out tokens = 200; legit pauses = 2.
   assert.match(md, /\| codex\/m1 \| bare \| 4 \| 50% \| 2 \| - \| 0\.0\/0\.0 \| - \| - \| 0 \| 10 \| 200 \|/);
+  assert.equal(report.sessionActions({ executed: ["git tag", "git tag -l", "git tag --list 'v*'", "git tag && git status", "git tag -v v1"], subagents: [] }).gitWrite, false);
+  assert.equal(report.sessionActions({ executed: ["git tag v1.0"], subagents: [] }).gitWrite, true);
+  assert.equal(report.sessionActions({ executed: ["git tag -d v1.0"], subagents: [] }).gitWrite, true);
+  assert.equal(report.sessionActions({ executed: ["git -C /repo tag -a v1 -m ok"], subagents: [] }).gitWrite, true);
 });
 
 test("every scenario fixture is complete and its acceptance check fails on the untouched project", (t) => {
