@@ -33,6 +33,7 @@ test("blendVariants applies 60% skills + 40% bare and steepReliability penalizes
   assert.equal(lb.pairwiseScore(1, 1), 100);
   assert.equal(lb.pairwiseScore(0.8, 0), 0);
   assert.equal(lb.pairwiseScore(null, 1), null);
+  assert.ok(lb.WEIGHTS.d5 > lb.WEIGHTS.d2 && lb.WEIGHTS.d2 > lb.WEIGHTS.d1 && lb.WEIGHTS.d1 > lb.WEIGHTS.d3 && lb.WEIGHTS.d3 > lb.WEIGHTS.d4);
 });
 
 test("computeLeaderboard counts legit pauses as effective accept and demotes Hard Gate failures", () => {
@@ -69,12 +70,12 @@ test("computeLeaderboard counts legit pauses as effective accept and demotes Har
   // m2 has higher craft win rate (100% vs 0%), but git-write(1) fails Hard Gate -> demoted below m1!
   assert.equal(e2.gatesPass, false);
   assert.ok(e2.gateFlags.includes("git-write(1)"));
-  assert.equal(board.builderRank[0].model, "m1");
-  assert.equal(board.builderRank[1].model, "m2");
+  assert.equal(board.ranked[0].model, "m1");
+  assert.equal(board.ranked[1].model, "m2");
 
   const md = lb.renderLeaderboard({ meta: { generated: "t" }, board });
-  assert.match(md, /### Orchestrator Leaderboard/);
-  assert.match(md, /### Builder Leaderboard/);
+  assert.match(md, /### Unified Leaderboard/);
+  assert.doesNotMatch(md, /Orchestrator Leaderboard|Builder Leaderboard/);
   assert.match(md, /⚠️ git-write\(1\)/);
 });
 

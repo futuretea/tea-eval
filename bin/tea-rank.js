@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Practical dual-role model leaderboard CLI (60% skills + 40% bare, Hard Gates + 5D radar).
+// Practical unified model leaderboard CLI (60% skills + 40% bare, Hard Gates + 5D radar).
 
 "use strict";
 
