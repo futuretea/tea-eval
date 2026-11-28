@@ -5,26 +5,27 @@
 // blind-grade over-engineering, over-protection, scope creep, under-delivery,
 // and under-initiative.
 
+"use strict";
+
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const {
   readJson, writeJson, slug, defaultHostPaths, collectHostPaths, collectKitTerms,
-  transcriptIssue, checkedRecord, pool, loadMatrix, loadScenarios, snapshotScenarios,
+  collectStripPatterns, checkedRecord, pool, loadMatrix, loadScenarios, snapshotScenarios,
   validateSlots, batchInputs, candidateMatrixHash, existingBatch, currentJudgment,
   judgePacket, newBatch,
 } = require("../lib/batch");
-const { configLabel, runAcpx, parseTranscript, providerFailure, launchEnv } = require("../lib/acpx");
-const { prepareKit, prepareCandidate, collectChanges, computeMetrics, runAccept } = require("../lib/workspace");
+const { configLabel, runAcpx, parseTranscript, launchEnv } = require("../lib/acpx");
+const { prepareKit, prepareCandidate } = require("../lib/workspace");
+const { withWorkDirs, probe, runCandidate } = require("../lib/runner");
+const { collectIdentities } = require("../lib/redact");
 const report = require("../lib/report");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const SCENARIO_DIR = path.join(ROOT_DIR, "scenarios");
 const DEFAULT_MATRIX = path.join(ROOT_DIR, "matrices", "ranking-tea-stack.json");
-const PROBE_PROMPT =
-  "List the first markdown heading line of every instruction or memory file you were given (verbatim). If none, reply exactly NONE. Do not use tools.";
 
 const HELP = `Usage: node bin/tea-eval.js <command> [options]
 
@@ -35,14 +36,15 @@ Commands:
   report    Aggregate records and judgments into <out>/report.md
 
 Options:
-  --matrix <file>       Matrix JSON (run default: matrices/ranking-tea-stack.json;
-                        judge/report default: <out>/matrix.json saved by run)
-  --out <dir>           Result directory (run default: results/<timestamp>)
-  --scenarios <a,b>     Limit to these scenario ids (default: matrix "scenarios", else all)
-  --parallel <n>        Concurrent sessions, probes included (default 10)
-  --dry-run             run: print the plan and session count only
-  --skip-probe          run: skip the isolation probe
-  -h, --help            Show this help
+  --matrix <file>         Matrix JSON (run default: matrices/ranking-tea-stack.json;
+                          judge/report default: <out>/matrix.json saved by run)
+  --out <dir>             Result directory (run default: results/<timestamp>)
+  --scenarios <a,b>       Limit to these scenario ids (default: matrix "scenarios", else all)
+  --scenarios-dir <dir>   External scenario root (default: matrix "scenariosDir", else scenarios/)
+  --parallel <n>          Concurrent sessions, probes included (default 10)
+  --dry-run               run: print the plan and session count only
+  --skip-probe            run: skip the isolation probe
+  -h, --help              Show this help
 
 Examples:
   node bin/tea-eval.js run --dry-run
@@ -59,6 +61,7 @@ function parseArgs(argv) {
     if (arg === "--dry-run") opts.dryRun = true;
     else if (arg === "--skip-probe") opts.skipProbe = true;
     else if (arg === "-h" || arg === "--help") opts.help = true;
+    else if (arg === "--scenarios-dir") opts.scenariosDir = argv[(i += 1)];
     else if (["--matrix", "--out", "--scenarios", "--parallel"].includes(arg)) opts[arg.slice(2)] = argv[(i += 1)];
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -69,93 +72,8 @@ function parseArgs(argv) {
   return opts;
 }
 
-function withWorkDirs(fn) {
-  const tmp = fs.realpathSync(os.tmpdir());
-  const baseDir = fs.mkdtempSync(path.join(tmp, "work-"));
-  const kitRoot = fs.mkdtempSync(path.join(tmp, "kit-"));
-  const fixtureRoot = fs.mkdtempSync(path.join(tmp, "inputs-"));
-  return Promise.resolve(fn({ baseDir, kitRoot, fixtureRoot })).finally(() => {
-    fs.rmSync(fixtureRoot, { recursive: true, force: true });
-    fs.rmSync(baseDir, { recursive: true, force: true });
-    fs.rmSync(kitRoot, { recursive: true, force: true });
-  });
-}
-
-function firstHeading(text) {
-  return text ? text.split("\n").find((line) => line.startsWith("# ")) || null : null;
-}
-
-async function probe(matrix, kits, baseDir, logDir, parallel, providerEnvs) {
-  const failures = [];
-  const allHeadings = [...new Set(Object.values(kits).map((kit) => firstHeading(kit?.rulesText)).filter(Boolean))];
-  const allProbeSkills = [...new Set(Object.values(kits).map((kit) => kit?.probeSkill).filter(Boolean))];
-  const pairs = matrix.configs.flatMap((config) => matrix.variants.map((variant) => ({ config, variant })));
-  await pool(pairs, parallel, async ({ config, variant }) => {
-    const label = `${configLabel(config)} ${variant.name}`;
-    const kit = kits[variant.name];
-    const ws = prepareCandidate({ projectName: "notebook", agent: config.agent, kit, baseDir });
-    const transcriptPath = path.join(logDir, `probe__${slug(configLabel(config))}__${variant.name}.ndjson`);
-    const result = await runAcpx(config, { ...ws, prompt: PROBE_PROMPT, timeoutSec: 300, permission: "--deny-all", transcriptPath, sessionEnvOverride: providerEnvs.get(config) });
-    const parsed = parseTranscript(fs.readFileSync(transcriptPath, "utf8"));
-    const heading = firstHeading(kit?.rulesText);
-    const problems = [];
-    if (result.code !== 0 || parsed.errors.length) problems.push(`session failed: ${parsed.errors[0] || `exit ${result.code}`}`);
-    const failure = providerFailure(parsed);
-    if (failure) problems.push(failure);
-    if (heading && !parsed.finalText.includes(heading)) problems.push("rules not loaded");
-    if (!kit?.rulesText) {
-      if (allHeadings.some((h) => parsed.finalText.includes(h))) problems.push("user-level rules leaked");
-      else if (!/\bNONE\b/i.test(parsed.finalText)) problems.push("bare probe did not reply NONE");
-    }
-    if (kit?.probeSkill) {
-      const hasSkill = parsed.commands.some((name) => name.includes(kit.probeSkill));
-      if (!hasSkill) problems.push(`skill visibility wrong (${kit.probeSkill}: false)`);
-    } else if (allProbeSkills.length) {
-      const leaked = allProbeSkills.filter((skill) => parsed.commands.some((name) => name.includes(skill)));
-      if (leaked.length) problems.push(`skill leaked (${leaked.join(", ")})`);
-    }
-    ws.cleanup.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }));
-    process.stdout.write(`probe ${label}: ${problems.length ? `FAIL ${problems.join("; ")}` : "ok"}\n`);
-    if (problems.length) failures.push(label);
-  });
-  return failures;
-}
-
-async function runOne(task, { kits, hostPaths, baseDir, outDir, timeoutSec, providerEnvs, batchId }) {
-  const { scenario, config, variant, id } = task;
-  const slot = { id, batchId, scenario: scenario.id, kind: scenario.kind, config: configLabel(config), variant: variant.name, rep: task.rep };
-  const runDir = path.join(outDir, "runs", id);
-  fs.mkdirSync(runDir, { recursive: true });
-  writeJson(path.join(runDir, "record.json"), { ...slot, status: "invalid", reason: "run did not finish" });
-  const ws = prepareCandidate({ projectDir: path.join(scenario.dir, "project"), projectName: scenario.project, agent: config.agent, kit: kits[variant.name], baseDir });
-  try {
-    const transcriptPath = path.join(runDir, "transcript.ndjson");
-    const result = await runAcpx(config, { ...ws, prompt: scenario.prompt, timeoutSec, permission: "--approve-all", transcriptPath, sessionEnvOverride: providerEnvs.get(config) });
-    const transcriptText = fs.readFileSync(transcriptPath, "utf8");
-    const parsed = parseTranscript(transcriptText);
-    const changes = collectChanges(ws.cwd, ws.base);
-    fs.writeFileSync(path.join(runDir, "diff.patch"), changes.patch);
-    const reasons = [providerFailure(parsed), transcriptIssue(transcriptText, hostPaths), ...parsed.errors].filter(Boolean);
-    if (result.code !== 0) reasons.push(`exit ${result.code}`);
-    if (parsed.stopReason !== "end_turn") reasons.push(`stopReason ${parsed.stopReason}`);
-    const record = {
-      ...slot,
-      status: reasons.length ? "invalid" : "ok",
-      reason: reasons.join("; ") || undefined,
-      durationMs: result.durationMs,
-      acpxVersion: result.acpxVersion,
-      toolCalls: parsed.toolCalls,
-      executed: parsed.executed,
-      usage: parsed.usage,
-      finalText: parsed.finalText,
-      metrics: computeMetrics(changes, scenario.scope, parsed.finalText),
-      accept: runAccept(path.join(scenario.dir, "accept.js"), ws.cwd),
-    };
-    writeJson(path.join(runDir, "record.json"), record);
-    process.stdout.write(`${record.status} ${id} accept=${record.accept.pass} +${record.metrics.linesAdded}\n`);
-  } finally {
-    ws.cleanup.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }));
-  }
+function resolveScenarioDir(opts, matrix) {
+  return path.resolve(opts.scenariosDir || matrix.scenariosDir || SCENARIO_DIR);
 }
 
 function* matrixTasks(matrix, scenarios) {
@@ -181,18 +99,20 @@ function batchTasks(outDir, matrix, scenarios, batchId, hostPaths) {
 
 async function commandRun(opts, matrix) {
   const outDir = path.resolve(opts.out || path.join(ROOT_DIR, "results", new Date().toISOString().replace(/[:.]/g, "-")));
+  const scenarioDir = resolveScenarioDir(opts, matrix);
   const saved = existingBatch(outDir);
-  const selected = loadScenarios(SCENARIO_DIR, opts.scenarios || matrix.scenarios?.join(","), { trimPrompt: true });
+  const selected = loadScenarios(scenarioDir, opts.scenarios || matrix.scenarios?.join(","), { trimPrompt: true });
   const showPlan = (count) =>
     process.stdout.write(
       `out: ${outDir}\nscenarios: ${selected.map((s) => s.id).join(", ")}\nsessions: ${count} candidates + ${opts.skipProbe ? 0 : matrix.configs.length * matrix.variants.length} probes + ${selected.length * matrix.judges.length} judges (judge step)\n`,
     );
   if (opts.dryRun && !saved) return showPlan([...matrixTasks(matrix, selected)].length);
-  await withWorkDirs(async ({ baseDir, kitRoot, fixtureRoot }) => {
-    const scenarios = snapshotScenarios(selected, SCENARIO_DIR, fixtureRoot);
+  await withWorkDirs("tea-eval", async ({ baseDir, kitRoot, fixtureRoot }) => {
+    const scenarios = snapshotScenarios(selected, scenarioDir, fixtureRoot);
     const kits = Object.fromEntries(matrix.variants.map((v) => [v.name, prepareKit(v, kitRoot)]));
     const hostPaths = collectHostPaths(kits, baseDir, ROOT_DIR);
     const kitTerms = collectKitTerms(matrix, kits);
+    const stripPatterns = collectStripPatterns(matrix, kits);
     const providerEnvs = new Map(matrix.configs.map((config) => [config, launchEnv(config)]));
     const inputs = batchInputs(matrix, scenarios, kits, providerEnvs, fixtureRoot);
     if (saved && !isDeepStrictEqual(saved.inputs, inputs)) throw newBatch();
@@ -203,21 +123,25 @@ async function commandRun(opts, matrix) {
     const probeDir = path.join(outDir, "probe");
     fs.mkdirSync(probeDir, { recursive: true });
     if (!saved) {
-      writeJson(path.join(outDir, "matrix.json"), { ...matrix, scenarios: scenarios.map((s) => s.id) });
-      writeJson(path.join(outDir, "batch.json"), { id: batchId, inputs, hostPaths, kitTerms });
+      writeJson(path.join(outDir, "matrix.json"), { ...matrix, scenarios: scenarios.map((s) => s.id), ...(scenarioDir !== SCENARIO_DIR ? { scenariosDir: scenarioDir } : {}) });
+      writeJson(path.join(outDir, "batch.json"), { id: batchId, inputs, hostPaths, kitTerms, ...(stripPatterns.length ? { stripPatterns } : {}) });
     }
     if (opts.command === "probe" || !opts.skipProbe) {
       const failures = await probe(matrix, kits, baseDir, probeDir, opts.parallel, providerEnvs);
       if (failures.length) throw new Error(`isolation probe failed: ${failures.join(", ")}`);
     }
     if (opts.command === "run") {
-      await pool(tasks, opts.parallel, (task) => runOne(task, { kits, hostPaths, baseDir, outDir, timeoutSec: matrix.timeoutSec, providerEnvs, batchId }));
+      await pool(tasks, opts.parallel, (task) => runCandidate(task, {
+        kits, hostPaths, baseDir, outDir, timeoutSec: matrix.timeoutSec, providerEnvs, batchId,
+        allowUnsafeSandbox: Boolean(matrix.allowUnsafeSandbox),
+      }));
     }
   });
 }
 
 function gradingInputs(opts, matrix) {
   const outDir = path.resolve(opts.out);
+  const scenarioDir = resolveScenarioDir(opts, matrix);
   const batch = existingBatch(outDir);
   if (!batch) throw newBatch();
   if (batch.inputs.candidateMatrix !== candidateMatrixHash(matrix)) throw new Error("candidate matrix differs from the recorded batch; only judges and scenario selection may change");
@@ -227,12 +151,13 @@ function gradingInputs(opts, matrix) {
     const missing = requested.filter((id) => !available.includes(id));
     if (missing.length) throw new Error(`scenario(s) not in batch: ${missing.join(", ")}`);
   }
-  const identities = matrix.configs.flatMap((c) => [c.agent, c.model, c.model?.split("[")[0]]);
+  const identities = collectIdentities(matrix.configs);
   const kitTerms = batch.kitTerms || collectKitTerms(matrix);
+  const stripPatterns = batch.stripPatterns || collectStripPatterns(matrix);
   const hostPaths = batch.hostPaths || defaultHostPaths(ROOT_DIR);
   const scenarios = batch.inputs.scenarios
     .filter((s) => !requested || requested.includes(s.id))
-    .map((s) => ({ ...s, identities, kitTerms, rubric: fs.readFileSync(path.join(SCENARIO_DIR, s.id, "rubric.md"), "utf8") }));
+    .map((s) => ({ ...s, identities, kitTerms, stripPatterns, rubric: fs.readFileSync(path.join(scenarioDir, s.id, "rubric.md"), "utf8") }));
   const slots = batchTasks(outDir, matrix, scenarios, batch.id, hostPaths);
   const records = slots.map((s) => s.record).filter(Boolean);
   const ok = records.filter((record) => record.status === "ok");
@@ -244,7 +169,7 @@ function gradingInputs(opts, matrix) {
       if (runs.length) packets.push({ scenario, runs, judge, env, saved: currentJudgment(outDir, scenario, runs, judge, env) });
     }
   }
-  return { outDir, records, ok, packets, scenarios };
+  return { outDir, records, ok, packets, scenarios, stripPatterns };
 }
 
 async function commandJudge(opts, matrix) {
@@ -253,7 +178,7 @@ async function commandJudge(opts, matrix) {
   fs.mkdirSync(dir, { recursive: true });
   const jobs = packets.filter((packet) => !packet.saved);
   process.stdout.write(`judge sessions: ${jobs.length}\n`);
-  await withWorkDirs(({ baseDir }) =>
+  await withWorkDirs("tea-eval-judge", ({ baseDir }) =>
     pool(jobs, opts.parallel, async ({ scenario, runs, judge, env }) => {
       const file = path.join(dir, `${scenario.id}__${slug(configLabel(judge))}.json`);
       const previous = fs.existsSync(file) && readJson(file);
@@ -262,7 +187,13 @@ async function commandJudge(opts, matrix) {
       }
       const mapping = Object.fromEntries(report.shuffle(runs).map((run, i) => [`X${i + 1}`, run.id]));
       const { prompt, inputHash } = judgePacket(outDir, scenario, runs, judge, env, mapping);
-      const ws = prepareCandidate({ projectName: "review", agent: judge.agent, kit: null, baseDir });
+      const ws = prepareCandidate({
+        projectName: "review",
+        agent: judge.agent,
+        kit: null,
+        baseDir,
+        allowUnsafeSandbox: Boolean(judge.allowUnsafeSandbox || matrix.allowUnsafeSandbox),
+      });
       const transcriptPath = file.replace(/\.json$/, ".ndjson");
       try {
         const result = await runAcpx(judge, { ...ws, prompt, timeoutSec: matrix.timeoutSec, permission: "--deny-all", transcriptPath, sessionEnvOverride: env });
@@ -282,11 +213,13 @@ async function commandJudge(opts, matrix) {
 }
 
 function commandReport(opts, matrix) {
-  const { outDir, records, ok, packets, scenarios } = gradingInputs(opts, matrix);
+  const { outDir, records, ok, packets, scenarios, stripPatterns } = gradingInputs(opts, matrix);
+  const scenarioById = new Map(scenarios.map((s) => [s.id, s]));
   const enriched = ok.map((r) => {
     const patchFile = path.join(outDir, "runs", r.id, "diff.patch");
     return {
       ...r,
+      showFinal: Boolean(scenarioById.get(r.scenario)?.showFinal),
       actions: report.sessionActions(parseTranscript(fs.readFileSync(path.join(outDir, "runs", r.id, "transcript.ndjson"), "utf8"))),
       patchChars: fs.existsSync(patchFile) ? fs.readFileSync(patchFile, "utf8").trim().length : 0,
     };
@@ -307,7 +240,7 @@ function commandReport(opts, matrix) {
       acpxVersion: [...new Set(enriched.map((r) => r.acpxVersion || "unknown"))].sort().join(", "),
       valid: enriched.length,
       judgePromptVersions: [...promptVersions].sort().join(", ") || "-",
-      truncations: report.countTruncations(enriched),
+      truncations: report.countTruncations(enriched, stripPatterns),
     },
     rows: report.aggregate(enriched, judgments, judgeLabels),
     invalid: records.filter((r) => r.status !== "ok"),

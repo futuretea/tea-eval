@@ -62,9 +62,11 @@ All relative paths inside a `variant` resolve relative to the matrix JSON file.
 
 - `rules`: Optional path to global instructions (`CLAUDE.md` for Claude/Grok, `CODEX_HOME/AGENTS.md` for Codex, `<geminiDir>/config/AGENTS.md` for `agy`).
 - `skills`: Optional directory of skill folders (`<skill>/SKILL.md`).
-- `claudeAgents` (alias `agents`): Optional directory copied to `<cwd>/.claude/agents`.
-- `codexAgents`: Optional directory copied to `<CODEX_HOME>/agents`.
+- `agentDirs`: Optional per-agent sub-agent directory map (e.g. `{ "claude": "...", "codex": "...", "agy": "..." }`; legacy `claudeAgents` / `agents` and `codexAgents` aliases remain supported).
 - `probeSkill`: Optional skill name verified during the isolation probe (defaults to the first sorted skill directory if `skills` is provided).
+- `redactTerms` / `stripPatterns`: Optional extra blind-grading redaction terms or regex patterns to strip kit-specific delivery headers before judging.
+
+Matrix JSON files also support `"extends": "./base.json"` to inherit shared `variants`, `judges`, or `timeoutSec` without duplication, and `"scenariosDir"` (or `--scenarios-dir <dir>`) to evaluate external scenario packs.
 
 ### 3. Custom installer-based kit
 
@@ -107,7 +109,8 @@ Local comparison matrices can be saved as `*.local.json` (git-ignored) to benchm
 Runs engineering craft, review-fix, clarification framing, and hard multi-file debugging scenarios under `craft/scenarios/` (`kind`: `craft`, `collab-fix`, `collab-clarify`, `hard-debug`) and ranks anonymized candidate pairs across swapped `A/B` and `B/A` judge passes:
 
 ```bash
-node bin/tea-craft.js run --matrix <matrix.json> --out results/craft-batch
+node bin/tea-craft.js probe --matrix <matrix.json> --out results/craft-batch
+node bin/tea-craft.js run --matrix <matrix.json> --out results/craft-batch [--probe] [--extend-configs]
 node bin/tea-craft.js rank --out results/craft-batch [--pairs structured|all]
 node bin/tea-craft.js report --out results/craft-batch
 ```
@@ -117,10 +120,10 @@ node bin/tea-craft.js report --out results/craft-batch
 Combines validated `tea-eval` (`core`, `initiative`) and `tea-craft` (`craft`, `reviewFix`, `clarify`, `hardDebug`) result directories into a unified `60% kit + 40% bare` leaderboard with Hard Gates and 5-dimension radar breakdown:
 
 ```bash
-node bin/tea-rank.js --config <manifest.json> [--out results/leaderboard.md]
+node bin/tea-rank.js --config <manifest.json> [--out results/leaderboard.md] [--scenarios-dir <dir>]
 ```
 
-Manifest JSON accepts `models`, optional `kitVariant` (auto-detected when a single non-`bare` variant is present), and result directory lists for `core`, `initiative`, `craft`, `reviewFix`, `clarify`, and `hardDebug`.
+Manifest JSON accepts `models`, optional `kitVariant` (auto-detected when a single non-`bare` variant is present) or `kitVariants` (for multi-kit side-by-side comparison), optional `weights`, `variantBlend`, and `gateThresholds` overrides, and result directory lists for `core`, `initiative`, `craft`, `reviewFix`, `clarify`, and `hardDebug`.
 
 ## License
 
