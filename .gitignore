@@ -1,5 +1,7 @@
 node_modules/
 results/
+.auto-runs/
+enhancements/
 .project/
 *.local.json
 .DS_Store
