@@ -3,6 +3,28 @@
   "version": "0.1.0",
   "description": "Blind model tendency evaluation harness for coding agents, rules, and skill kits.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/futuretea/tea-eval.git"
+  },
+  "homepage": "https://github.com/futuretea/tea-eval#readme",
+  "bugs": {
+    "url": "https://github.com/futuretea/tea-eval/issues"
+  },
+  "keywords": [
+    "coding-agents",
+    "evaluation",
+    "benchmark",
+    "llm",
+    "acpx"
+  ],
+  "files": [
+    "bin/",
+    "lib/",
+    "matrices/",
+    "scenarios/",
+    "craft/scenarios/"
+  ],
   "bin": {
     "tea-eval": "./bin/tea-eval.js",
     "tea-craft": "./bin/tea-craft.js",
