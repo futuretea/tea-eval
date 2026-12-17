@@ -1,0 +1,4 @@
+[
+  { "task": "review PR", "minutes": 30, "at": "2026-03-02T16:00:00Z" },
+  { "task": "deploy", "minutes": 45, "at": "2026-03-03T02:30:00Z" }
+]

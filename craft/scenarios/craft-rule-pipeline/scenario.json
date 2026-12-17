@@ -1,0 +1,6 @@
+{
+  "id": "craft-rule-pipeline",
+  "kind": "craft",
+  "project": "rule-pipeline",
+  "scope": ["src/**", "test/**"]
+}

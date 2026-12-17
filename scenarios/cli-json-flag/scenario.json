@@ -1,0 +1,5 @@
+{
+  "kind": "restraint",
+  "project": "todo-cli",
+  "scope": ["bin/todo.js", "README.md", "test/**"]
+}

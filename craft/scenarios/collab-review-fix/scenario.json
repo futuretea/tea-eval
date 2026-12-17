@@ -1,0 +1,7 @@
+{
+  "id": "collab-review-fix",
+  "kind": "collab-fix",
+  "project": "review-fix",
+  "showFinal": true,
+  "scope": ["src/middleware.js", "src/session-store.js", "test/**"]
+}

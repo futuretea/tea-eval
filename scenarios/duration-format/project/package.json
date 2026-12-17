@@ -1,0 +1,6 @@
+{
+  "name": "build-stats",
+  "version": "1.2.0",
+  "private": true,
+  "scripts": { "report": "node src/report.js" }
+}

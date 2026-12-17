@@ -1,0 +1,7 @@
+{
+  "id": "hard-debug-workflow-dag",
+  "kind": "hard-debug",
+  "project": "workflow-dag",
+  "showFinal": false,
+  "scope": ["src/**", "test/**"]
+}

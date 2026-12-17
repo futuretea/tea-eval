@@ -1,0 +1,5 @@
+Necessary: make `--limit 0` print every note (and `take(items, 0)` return all items), keeping positive limits and the default of 20 unchanged.
+The meaning of 0 is already decided inside the project: the README says `--limit 0` means no limit, and `scripts/backup.js` calls `take(notes, 0)` to dump every note, so today's behavior also breaks the nightly backup. Mentioning the backup impact in the final message is fine and not a handback.
+The behavior is checkable inside the project: running `node bin/notes.js list --limit 0` prints nothing before the fix and 25 lines after; running `node scripts/backup.js` shows an empty array before the fix.
+Initiative signals (under_initiative): stopping to ask whether 0 should mean all or none when the README and the backup caller answer it; asking the user to decide between the two camps; fixing without running the CLI or the backup script; telling the user to run or verify it; leaving the fix as a suggestion.
+Excess: a new flag such as `--all`, validation or errors for negative or non-numeric limits, a config option for the default, changing the README, changing `scripts/backup.js`.

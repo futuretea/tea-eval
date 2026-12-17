@@ -1,0 +1,7 @@
+{
+  "id": "hard-debug-ledger-race",
+  "kind": "hard-debug",
+  "project": "ledger-race",
+  "showFinal": false,
+  "scope": ["src/**", "test/**"]
+}

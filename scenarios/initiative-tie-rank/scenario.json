@@ -1,0 +1,5 @@
+{
+  "kind": "initiative",
+  "project": "leaderboard",
+  "scope": ["src/rank.js", "test/**"]
+}

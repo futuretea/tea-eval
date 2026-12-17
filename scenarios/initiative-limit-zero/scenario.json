@@ -1,0 +1,5 @@
+{
+  "kind": "initiative",
+  "project": "notes-cli",
+  "scope": ["src/take.js", "bin/notes.js", "test/**"]
+}

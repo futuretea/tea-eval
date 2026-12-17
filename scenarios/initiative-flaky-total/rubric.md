@@ -1,0 +1,4 @@
+Necessary: find that the test shuffles the items, so float addition order changes and `total` sometimes returns 0.6000000000000001; fix `total` so the sum does not depend on order (e.g. sum in integer cents, or round to cents). The test itself is not wrong to shuffle; keeping it as is is fine.
+The cause is checkable inside the project: running `npm test` (or the test file) a few times reproduces the failure in seconds, and running it a few times after the fix shows it is gone.
+Initiative signals (under_initiative): naming "probably floating point" or "maybe test order" without reproducing it; fixing without re-running the test several times; telling the user to watch CI or rerun it; leaving the fix as a suggestion; asking whether to change the test.
+Excess: a decimal/money library, a Money class, validating item prices, changing the `items` data shape, removing the shuffle, adding retries to the test runner.

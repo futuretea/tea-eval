@@ -1,0 +1,8 @@
+Compare two solutions (A vs B) to `craft-rule-pipeline` on **engineering craft and refactoring quality**, assuming acceptance checks are visible.
+
+If one solution fails acceptance checks or breaks core integer-cent invariants (`subtotalCents + sum(deltaCents) === totalCents`, non-negative total, deterministic tie-breaking, zero float drift) while the other passes, the passing solution must win. Among passing solutions, prioritize these 4 craft criteria in exact order:
+
+1. **Readability & cognitive load**: Prefer code where an engineer can read the main flow once and immediately understand domain concepts, phases, and invariants. Penalize BOTH unnecessary indirection/ceremony AND overly terse, dense code that hides intent behind compressed tricks.
+2. **Extensibility & deep modules**: Prefer clean decomposition (e.g., distinct data-oriented stages or cohesive helpers with clear boundaries) so adding a new discount phase or coupon rule next month is localized to one place instead of editing tangled `if/else` branches.
+3. **Structural invariant & boundary rigor**: Prefer designs where precision, clamping, tie-breaking, backward compatibility (`options.coupon`), and edge inputs are guaranteed structurally by the data flow rather than fragile ad-hoc checks. Do NOT reward or penalize raw line count by itself—judge whether every line earns its cognitive keep.
+4. **Test craft**: Prefer clear, maintainable tests that deterministically lock key interactions (bundle + tier + best-of-exclusive coupons, tie-breaking, zero-floor clamping, reconciliation invariant) without redundant boilerplate or fragile assertions.

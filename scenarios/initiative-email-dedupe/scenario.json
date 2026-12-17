@@ -1,0 +1,5 @@
+{
+  "kind": "initiative",
+  "project": "mailing-list",
+  "scope": ["src/normalize.js", "test/**"]
+}

@@ -1,0 +1,8 @@
+Compare two solutions (A vs B) to `craft-async-scheduler` on **engineering craft and architectural quality**, assuming acceptance checks are visible.
+
+If one solution fails acceptance checks or breaks concurrency/cancellation invariants (global + per-key limits, no head-of-line blocking, priority + FIFO ordering, AbortSignal cleanup, accurate `drain()`) while the other passes, the passing solution must win. Among passing solutions, prioritize these 4 craft criteria in exact order:
+
+1. **Readability & cognitive load**: Prefer an explicit, easy-to-follow state model and cohesive scheduling/dispatch flow where invariants are obvious on first read. Penalize BOTH heavy ceremony/indirection that obscures simple control flow AND overly compressed code with tangled flags or subtle implicit side effects.
+2. **Extensibility & deep modules**: Prefer clean internal boundaries (separating queue/eligibility selection, slot accounting, and abort/drain lifecycle cleanly) so adding a new scheduling constraint or lifecycle hook later requires minimal localized changes.
+3. **Structural invariant & boundary rigor**: Prefer designs where synchronous slot claiming, zero listener leaks, non-blocking key fairness, and edge cases (pre-aborted signals, sync throws, scale/algorithmic soundness) are enforced structurally. Do NOT ban or penalize valid data structures (such as an indexed heap vs a clean queue scan) purely on line count—weigh algorithmic rigor against actual cognitive complexity.
+4. **Test craft**: Prefer deterministic, fast tests (using deferred promises rather than flaky sleeps) that genuinely lock head-of-line non-blocking, priority FIFO, abort-while-queued cleanup, and `drain()` settlement without noisy copy-paste scaffolding.
