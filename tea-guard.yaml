@@ -1,0 +1,124 @@
+version: 1
+extends_defaults: true
+
+# Benchmark scenario fixtures are standalone mini-projects with intentional bugs.
+exclude:
+  - "scenarios/**"
+  - "craft/scenarios/**"
+  - ".tea-guard/**"
+
+governance:
+  on_empty_rule: error
+  fixtures_dir: ".tea-guard/tests"
+
+graph:
+  layer_stacks:
+    - name: cli-lib
+      layers:
+        - name: lib
+          paths: ["lib/**"]
+          can_import: ["lib"]
+        - name: bin
+          paths: ["bin/**"]
+          can_import: ["lib", "bin"]
+    - name: lib-layers
+      scope: "lib/**"
+      layers:
+        - name: foundation
+          paths: ["lib/utils.js", "lib/metrics.js"]
+          can_import: ["foundation"]
+        - name: core
+          paths:
+            - "lib/agents.js"
+            - "lib/acpx.js"
+            - "lib/redact.js"
+            - "lib/judge.js"
+            - "lib/craft.js"
+            - "lib/stats.js"
+            - "lib/report.js"
+            - "lib/workspace.js"
+          can_import: ["foundation", "core"]
+        - name: orchestration
+          paths:
+            - "lib/batch.js"
+            - "lib/runner.js"
+            - "lib/results.js"
+            - "lib/leaderboard.js"
+          can_import: ["foundation", "core", "orchestration"]
+  no_cycles:
+    - name: acyclic-code
+      paths: ["bin/**", "lib/**"]
+      granularity: file
+  forbid_imports:
+    - name: no-test-in-prod
+      from: ["bin/**", "lib/**"]
+      to: ["test/**"]
+      why: "Production CLI and library modules must not import test modules."
+
+docs:
+  paths: ["README.md"]
+  ignore_patterns:
+    - "results/**"
+
+size:
+  exclude_tests: false
+  max_file_lines: 600
+  max_func_lines: 80
+  max_cyclomatic: 15
+  legacy_growth_limit: 30
+  legacy_func_growth_limit: 10
+
+pattern:
+  rules:
+    - id: no-shell-exec
+      paths: ["bin/**", "lib/**"]
+      language: javascript
+      query: |
+        (call_expression
+          function: (identifier) @match
+          (#eq? @match "execSync"))
+
+        (call_expression
+          function: (member_expression
+            property: (property_identifier) @match)
+          (#eq? @match "execSync"))
+
+        (variable_declarator
+          name: (object_pattern
+            (shorthand_property_identifier_pattern) @match)
+          value: (call_expression
+            function: (identifier) @req
+            arguments: (arguments (string (string_fragment) @mod)))
+          (#eq? @req "require")
+          (#match? @mod "^(node:)?child_process$")
+          (#match? @match "^exec(Sync)?$"))
+
+        (variable_declarator
+          name: (object_pattern
+            (pair_pattern key: (property_identifier) @match))
+          value: (call_expression
+            function: (identifier) @req
+            arguments: (arguments (string (string_fragment) @mod)))
+          (#eq? @req "require")
+          (#match? @mod "^(node:)?child_process$")
+          (#match? @match "^exec(Sync)?$"))
+
+        (member_expression
+          object: (call_expression
+            function: (identifier) @req
+            arguments: (arguments (string (string_fragment) @mod)))
+          property: (property_identifier) @match
+          (#eq? @req "require")
+          (#match? @mod "^(node:)?child_process$")
+          (#match? @match "^exec(Sync)?$"))
+      message: "Use execFileSync/spawn/spawnSync with argv arrays to avoid shell interpolation."
+    - id: no-console-in-prod
+      paths: ["bin/**", "lib/**"]
+      regex: "\\bconsole\\.(log|info|warn|error|debug)\\s*\\("
+      mask_comments_and_strings: true
+      message: "Use process.stdout.write / process.stderr.write in CLI and lib modules."
+
+radar:
+  orphan_exclude:
+    - "bin/**"
+    - "test/**"

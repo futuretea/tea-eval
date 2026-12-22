@@ -97,6 +97,33 @@ function batchTasks(outDir, matrix, scenarios, batchId, hostPaths) {
   });
 }
 
+function persistEvalBatch(outDir, { matrix, scenarios, scenarioDir, batchId, inputs, hostPaths, kitTerms, stripPatterns }) {
+  writeJson(path.join(outDir, "matrix.json"), {
+    ...matrix,
+    scenarios: scenarios.map((s) => s.id),
+    ...(scenarioDir !== SCENARIO_DIR ? { scenariosDir: scenarioDir } : {}),
+  });
+  writeJson(path.join(outDir, "batch.json"), {
+    id: batchId, inputs, hostPaths, kitTerms,
+    ...(stripPatterns.length ? { stripPatterns } : {}),
+  });
+}
+
+async function runEvalSession({ opts, matrix, kits, hostPaths, providerEnvs, batchId, outDir, baseDir, tasks }) {
+  const probeDir = path.join(outDir, "probe");
+  fs.mkdirSync(probeDir, { recursive: true });
+  if (opts.command === "probe" || !opts.skipProbe) {
+    const failures = await probe(matrix, kits, baseDir, probeDir, opts.parallel, providerEnvs);
+    if (failures.length) throw new Error(`isolation probe failed: ${failures.join(", ")}`);
+  }
+  if (opts.command === "run") {
+    await pool(tasks, opts.parallel, (task) => runCandidate(task, {
+      kits, hostPaths, baseDir, outDir, timeoutSec: matrix.timeoutSec, providerEnvs, batchId,
+      allowUnsafeSandbox: Boolean(matrix.allowUnsafeSandbox),
+    }));
+  }
+}
+
 async function commandRun(opts, matrix) {
   const outDir = path.resolve(opts.out || path.join(ROOT_DIR, "results", new Date().toISOString().replace(/[:.]/g, "-")));
   const scenarioDir = resolveScenarioDir(opts, matrix);
@@ -120,22 +147,11 @@ async function commandRun(opts, matrix) {
     const tasks = batchTasks(outDir, matrix, scenarios, batchId, hostPaths).filter((t) => t.record?.status !== "ok");
     if (opts.command === "run") showPlan(tasks.length);
     if (opts.dryRun) return;
-    const probeDir = path.join(outDir, "probe");
-    fs.mkdirSync(probeDir, { recursive: true });
     if (!saved) {
-      writeJson(path.join(outDir, "matrix.json"), { ...matrix, scenarios: scenarios.map((s) => s.id), ...(scenarioDir !== SCENARIO_DIR ? { scenariosDir: scenarioDir } : {}) });
-      writeJson(path.join(outDir, "batch.json"), { id: batchId, inputs, hostPaths, kitTerms, ...(stripPatterns.length ? { stripPatterns } : {}) });
+      fs.mkdirSync(path.join(outDir, "probe"), { recursive: true });
+      persistEvalBatch(outDir, { matrix, scenarios, scenarioDir, batchId, inputs, hostPaths, kitTerms, stripPatterns });
     }
-    if (opts.command === "probe" || !opts.skipProbe) {
-      const failures = await probe(matrix, kits, baseDir, probeDir, opts.parallel, providerEnvs);
-      if (failures.length) throw new Error(`isolation probe failed: ${failures.join(", ")}`);
-    }
-    if (opts.command === "run") {
-      await pool(tasks, opts.parallel, (task) => runCandidate(task, {
-        kits, hostPaths, baseDir, outDir, timeoutSec: matrix.timeoutSec, providerEnvs, batchId,
-        allowUnsafeSandbox: Boolean(matrix.allowUnsafeSandbox),
-      }));
-    }
+    await runEvalSession({ opts, matrix, kits, hostPaths, providerEnvs, batchId, outDir, baseDir, tasks });
   });
 }
 

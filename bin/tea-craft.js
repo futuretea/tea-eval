@@ -88,6 +88,29 @@ function persistCraftBatch(outDir, { matrix, scenarios, scenarioDir, batchId, in
   });
 }
 
+function mergeHostPaths(saved, rawHostPaths) {
+  if (!saved) return rawHostPaths;
+  return {
+    dirs: [...new Set([...(saved.hostPaths?.dirs || []), ...rawHostPaths.dirs])].sort(),
+    files: [...new Set([...(saved.hostPaths?.files || []), ...rawHostPaths.files])].sort(),
+  };
+}
+
+function resolveCraftExtend(saved, inputs, opts) {
+  if (!saved || isDeepStrictEqual(saved.inputs, inputs)) return false;
+  if (opts.extendConfigs && canExtendCraftBatch(saved.inputs, inputs)) return true;
+  throw newBatch();
+}
+
+function selectPendingCraftTasks(outDir, matrix, scenarios, batchId, hostPaths) {
+  return [...craftSlots(matrix, scenarios)].filter(({ scenario, config, variant, rep, id }) => {
+    const recPath = path.join(outDir, "runs", id, "record.json");
+    if (!fs.existsSync(recPath)) return true;
+    const slot = { scenario: scenario.id, kind: scenario.kind || "craft", config: configLabel(config), variant: variant.name, ...(rep !== undefined ? { rep } : {}) };
+    return checkedRecord(batchId, recPath, hostPaths, slot).status !== "ok";
+  });
+}
+
 async function commandRun(opts, matrix) {
   const outDir = path.resolve(opts.out || path.join(ROOT_DIR, "results", `craft-${Date.now()}`));
   const scenarioDir = resolveScenarioDir(opts, matrix);
@@ -99,27 +122,14 @@ async function commandRun(opts, matrix) {
   await withWorkDirs("tea-craft", async ({ baseDir, kitRoot, fixtureRoot }) => {
     const scenarios = snapshotCraftScenarios(selected, fixtureRoot);
     const kits = Object.fromEntries(matrix.variants.map((v) => [v.name, prepareKit(v, kitRoot)]));
-    const rawHostPaths = collectHostPaths(kits, baseDir, ROOT_DIR);
-    const hostPaths = saved ? {
-      dirs: [...new Set([...(saved.hostPaths?.dirs || []), ...rawHostPaths.dirs])].sort(),
-      files: [...new Set([...(saved.hostPaths?.files || []), ...rawHostPaths.files])].sort(),
-    } : rawHostPaths;
+    const hostPaths = mergeHostPaths(saved, collectHostPaths(kits, baseDir, ROOT_DIR));
     const kitTerms = collectKitTerms(matrix, kits);
     const stripPatterns = collectStripPatterns(matrix, kits);
     const providerEnvs = new Map(matrix.configs.map((c) => [c, launchEnv(c)]));
     const inputs = craftBatchInputs(matrix, scenarios, kits, providerEnvs);
-    let extending = false;
-    if (saved && !isDeepStrictEqual(saved.inputs, inputs)) {
-      if (opts.extendConfigs && canExtendCraftBatch(saved.inputs, inputs)) extending = true;
-      else throw newBatch();
-    }
+    const extending = resolveCraftExtend(saved, inputs, opts);
     const batchId = saved?.id ?? randomUUID();
-    const tasks = [...craftSlots(matrix, scenarios)].filter(({ scenario, config, variant, rep, id }) => {
-      const recPath = path.join(outDir, "runs", id, "record.json");
-      if (!fs.existsSync(recPath)) return true;
-      const slot = { scenario: scenario.id, kind: scenario.kind || "craft", config: configLabel(config), variant: variant.name, ...(rep !== undefined ? { rep } : {}) };
-      return checkedRecord(batchId, recPath, hostPaths, slot).status !== "ok";
-    });
+    const tasks = selectPendingCraftTasks(outDir, matrix, scenarios, batchId, hostPaths);
     if (opts.command === "run") showPlan(tasks.length);
     if (opts.dryRun) return;
     const probeDir = path.join(outDir, "probe");

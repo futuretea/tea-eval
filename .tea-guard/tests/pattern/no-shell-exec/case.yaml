@@ -1,0 +1,13 @@
+fail_expect:
+  - rule_id: "pattern/no-shell-exec"
+    file: "lib/bad.js"
+    line: 3
+    severity: error
+  - rule_id: "pattern/no-shell-exec"
+    file: "lib/member.js"
+    line: 3
+    severity: error
+  - rule_id: "pattern/no-shell-exec"
+    file: "lib/member.js"
+    line: 4
+    severity: error
