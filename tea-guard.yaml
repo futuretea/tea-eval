@@ -30,6 +30,7 @@ graph:
         - name: core
           paths:
             - "lib/agents.js"
+            - "lib/tea-rpc.js"
             - "lib/acpx.js"
             - "lib/redact.js"
             - "lib/judge.js"

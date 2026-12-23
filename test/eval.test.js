@@ -432,11 +432,12 @@ test("agent registry, dynamic home/tmp masking, acpx version cache, and CLI expo
     assert.deepEqual(getAgentAdapter("grok-build").acpxExtraArgs, ["--no-fs", "--no-terminal"]);
     assert.equal(getAgentAdapter("agy").defaultAgentCommand, "agy acp");
     assert.equal(getAgentAdapter("unknown-agent").sandbox.mode, "none");
-    assert.ok(KIT_DOTDIRS.includes(".claude") && KIT_DOTDIRS.includes(".codex") && KIT_DOTDIRS.includes(".gemini") && KIT_DOTDIRS.includes(".agents"));
+    assert.ok(KIT_DOTDIRS.includes(".claude") && KIT_DOTDIRS.includes(".codex") && KIT_DOTDIRS.includes(".gemini") && KIT_DOTDIRS.includes(".agents") && KIT_DOTDIRS.includes(".tea"));
     assert.deepEqual(defaultHostSkillDirs("/custom/home"), [
       "/custom/home/.claude/skills",
       "/custom/home/.agents/skills",
       "/custom/home/.gemini/config",
+      "/custom/home/.tea/skills",
     ]);
   });
 
