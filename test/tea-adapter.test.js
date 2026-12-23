@@ -153,17 +153,102 @@ test("parseTranscript auto-detects tea RPC NDJSON across leading UI/startup even
 });
 
 test("redactIdentities masks hyphenated tea-* kit terms before identity redaction and preserves unrelated words", () => {
-  const ids = redact.collectIdentities([{ agent: "tea", model: "provider/model-1" }]);
+  const ids = redact.collectIdentities([{ agent: "tea", model: "provider/model-1" }, { agent: "pi", model: "provider/model-2" }]);
   assert.ok(ids.includes("tea"));
+  assert.ok(ids.includes("pi"));
   assert.ok(ids.includes("provider/model-1"));
   assert.ok(ids.includes("model-1"));
   const out = redact.redactIdentities(
-    "Use Map instead of team teardown; loaded skills/using-tea-stack and using-tea-stack and tea-guard via tea with model-1.",
+    "Use Map instead of team teardown; Math.PI, obj.pi, pi_count, api pipe split stay intact; loaded skills/using-tea-stack and using-tea-stack and tea-guard via tea or pi with model-1.",
     ids,
     ["using-tea-stack", "tea-guard"],
   );
-  assert.match(out, /Use Map instead of team teardown/);
-  assert.match(out, /loaded \[skill\] and \[skill\] and \[skill\] via \[agent\] with \[agent\]/);
+  assert.match(out, /Use Map instead of team teardown; Math\.PI, obj\.pi, pi_count, api pipe split stay intact;/);
+  assert.match(out, /loaded \[skill\] and \[skill\] and \[skill\] via \[agent\] or \[agent\] with \[agent\]/);
+});
+
+test("pi sandbox isolates PI_CODING_AGENT_DIR, handles auth fallbacks, mounts kit, and forwards defaultAgentCommand", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-adapter-sandbox-"));
+  const fakeHostHome = path.join(root, "host-home");
+  fs.mkdirSync(path.join(fakeHostHome, ".pi", "agent"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHostHome, ".tea"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHostHome, ".pi", "agent", "auth.json"), "{}\n");
+  fs.symlinkSync(path.join(fakeHostHome, "missing-target.json"), path.join(fakeHostHome, ".pi", "agent", "models.json"));
+  fs.writeFileSync(path.join(fakeHostHome, ".pi", "agent", "models-store.json"), '{"keep":true}\n');
+  fs.writeFileSync(path.join(fakeHostHome, ".tea", "auth.json"), '{"provider":{"key":"ok"}}\n');
+  fs.writeFileSync(path.join(fakeHostHome, ".tea", "models.json"), '{"providers":{"p":{}}}\n');
+  fs.writeFileSync(path.join(fakeHostHome, ".tea", "models-store.json"), '{"fallback":true}\n');
+
+  const origHome = process.env.HOME;
+  process.env.HOME = fakeHostHome;
+  t.after(() => {
+    process.env.HOME = origHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const bareWs = workspace.prepareCandidate({ projectName: "app", agent: "pi", kit: null, baseDir: root });
+  assert.equal(bareWs.env.PI_CODING_AGENT_DIR, path.join(bareWs.env.HOME, ".pi", "agent"));
+  assert.equal(bareWs.env.PI_SKIP_VERSION_CHECK, "1");
+  assert.equal(bareWs.env.PI_OFFLINE, "1");
+  assert.equal(fs.existsSync(path.join(bareWs.env.PI_CODING_AGENT_DIR, "tea.config.json")), false);
+  assert.equal(fs.existsSync(path.join(bareWs.env.PI_CODING_AGENT_DIR, "AGENTS.md")), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(bareWs.env.PI_CODING_AGENT_DIR, "auth.json"), "utf8")).provider.key, "ok");
+  assert.equal(Boolean(JSON.parse(fs.readFileSync(path.join(bareWs.env.PI_CODING_AGENT_DIR, "models.json"), "utf8")).providers.p), true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(bareWs.env.PI_CODING_AGENT_DIR, "models-store.json"), "utf8")).keep, true);
+  const settings = JSON.parse(fs.readFileSync(path.join(bareWs.env.PI_CODING_AGENT_DIR, "settings.json"), "utf8"));
+  assert.deepEqual(settings.skills, ["!**/.agents/skills/**"]);
+
+  const kitSrc = path.join(root, "kit-src");
+  fs.mkdirSync(path.join(kitSrc, "skills", "using-tea-stack"), { recursive: true });
+  fs.writeFileSync(path.join(kitSrc, "AGENTS.md"), "# Pi Kit Rules\n");
+  fs.writeFileSync(path.join(kitSrc, "skills", "using-tea-stack", "SKILL.md"), "---\nname: using-tea-stack\n---\n");
+
+  const kitRoot = path.join(root, "kits");
+  fs.mkdirSync(kitRoot);
+  const kit = workspace.prepareKit({ name: "tea-stack", rules: "AGENTS.md", skills: "skills", probeSkill: "using-tea-stack" }, kitRoot, kitSrc);
+  const stackWs = workspace.prepareCandidate({ projectName: "app2", agent: "pi", kit, baseDir: root });
+  assert.equal(fs.readFileSync(path.join(stackWs.env.PI_CODING_AGENT_DIR, "AGENTS.md"), "utf8"), "# Pi Kit Rules\n");
+  assert.equal(fs.existsSync(path.join(stackWs.env.PI_CODING_AGENT_DIR, "skills", "using-tea-stack", "SKILL.md")), true);
+
+  assert.equal(acpx.configLabel({ agent: "pi", model: "provider/model-1", options: { thinking: "max" } }), "pi/provider/model-1@max");
+  assert.deepEqual(
+    teaRpc.teaRpcArgs({ agent: "pi", model: "provider/model-1", options: { thinking: "max" } }, { permission: "--approve-all", extraArgs: ["--no-extensions"] }),
+    ["--mode", "rpc", "--no-session", "--no-themes", "--no-extensions", "--model", "provider/model-1", "--thinking", "max"],
+  );
+  assert.throws(
+    () => batch.validateSlots({ configs: [{ agent: "pi", model: "model-1", options: { bad_opt: 1 } }], variants: [{ name: "bare" }], judges: [] }),
+    /unsupported tea config option/i,
+  );
+
+  // Verify defaultAgentCommand ("pi") forwarding and resolveTeaVersion prefix/cache isolation
+  const binDir = path.join(root, "bin");
+  fs.mkdirSync(binDir);
+  const stub = `#!/usr/bin/env node
+const readline = require("node:readline");
+if (process.argv.includes("--version")) { console.log("1.9.1"); process.exit(0); }
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const cmd = JSON.parse(line);
+  if (cmd.type === "get_commands") console.log(JSON.stringify({ id: cmd.id, type: "response", command: "get_commands", success: true, data: { commands: [] } }));
+  else if (cmd.type === "prompt") console.log(JSON.stringify({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "handled" } }));
+});
+rl.on("close", () => process.exit(0));
+`;
+  fs.writeFileSync(path.join(binDir, "pi"), stub, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, "tea"), stub, { mode: 0o755 });
+  const stubEnv = { ...process.env, PATH: `${binDir}:${process.env.PATH}` };
+  const piRes = await acpx.runAcpx(
+    { agent: "pi", model: "provider/model-1" },
+    { cwd: root, env: stubEnv, prompt: "hi", timeoutSec: 15, permission: "--deny-all", transcriptPath: path.join(root, "pi.ndjson"), sessionEnvOverride: {} },
+  );
+  const teaRes = await acpx.runAcpx(
+    { agent: "tea", model: "provider/model-1" },
+    { cwd: root, env: stubEnv, prompt: "hi", timeoutSec: 15, permission: "--deny-all", transcriptPath: path.join(root, "tea.ndjson"), sessionEnvOverride: {} },
+  );
+  assert.equal(piRes.code, 0);
+  assert.equal(piRes.acpxVersion, "pi/1.9.1");
+  assert.equal(teaRes.code, 0);
+  assert.equal(teaRes.acpxVersion, "tea/1.9.1");
 });
 
 test("runAcpx handles early exit (EPIPE), handled prompt disposition, extension UI cancel, and tea-eval probe end-to-end", async (t) => {

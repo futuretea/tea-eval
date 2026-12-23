@@ -438,6 +438,7 @@ test("agent registry, dynamic home/tmp masking, acpx version cache, and CLI expo
       "/custom/home/.agents/skills",
       "/custom/home/.gemini/config",
       "/custom/home/.tea/skills",
+      "/custom/home/.pi/agent/skills",
     ]);
   });
 
